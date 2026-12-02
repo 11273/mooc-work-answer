@@ -2,7 +2,7 @@
 import json
 
 
-def collect_rows(fetch_page, page_size=100):
+def collect_rows(fetch_page, page_size=100, row_key=None):
     rows = []
     seen = set()
     for page in range(1, 1001):
@@ -28,7 +28,8 @@ def collect_rows(fetch_page, page_size=100):
         for item in batch:
             if not isinstance(item, dict):
                 continue
-            key = str(item.get("id") or item.get("courseInfoId") or json.dumps(item, sort_keys=True, ensure_ascii=False))
+            key = row_key(item) if row_key else item.get("id") or item.get("courseInfoId")
+            key = str(key or json.dumps(item, sort_keys=True, ensure_ascii=False))
             if key not in seen:
                 seen.add(key)
                 rows.append(item)

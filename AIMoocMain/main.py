@@ -4,6 +4,7 @@ from typing import List, Dict, Any
 
 from MoocMain.log import Logger
 from AIMoocMain.api import AIMoocApi
+from AIMoocMain.study_time import format_seconds, summarize_study_time
 from base.resources import ASSESSMENT_TYPES, ResourceUnavailable, completed_resource_ids, resource_metadata, resource_total
 
 
@@ -15,7 +16,8 @@ class AIMoocHandler:
         # 已完成的课程id列表
         self.study_record_list = set()
         self.dry_run = dry_run
-        self.stats = {"courses": 0, "checked": 0, "updated": 0, "skipped": 0, "unavailable": 0, "errors": 0}
+        self.study_time_reports = []
+        self.stats = {"courses": 0, "checked": 0, "updated": 0, "skipped": 0, "unavailable": 0, "errors": 0, "duration_report_errors": 0}
         if jump_content and "#" in jump_content:
             self.jump_list = jump_content.split("#")[1:]
 
@@ -28,6 +30,7 @@ class AIMoocHandler:
     def start_courses(self) -> bool:
         """获取并处理课程列表"""
         try:
+            self.logging.warning("ℹ️ 课件完成度与学习时长分开统计；进度保存成功不代表学习时长达标，时长以平台记录和课程要求为准。")
             courses = self.client.my_course_list_all()
             total_courses = courses.get("total", 0)
             course_rows = courses.get("rows", [])
@@ -118,9 +121,47 @@ class AIMoocHandler:
                     self.stats["errors"] += 1
                     continue
                 self.print_course_structure(cell_list, parent_id)
+            # 已完成课件同样核对时长；在本课程的进度处理结束后读取服务端记录。
+            self.report_study_time(course)
         else:
             self.stats["errors"] += 1
             self.logging.warning(f"⚠️ 课程 {course_name} 缺少 CourseInfoId，跳过")
+
+    def report_study_time(self, course: Dict[str, Any]) -> None:
+        """只读核对服务端结果；接口失败或字段缺失时显示未知，不能当成零秒。"""
+        course_name = course.get("courseName") or "未知课程"
+        try:
+            response = self.client.cell_study_list_all(course["id"], course.get("courseId"))
+            report = summarize_study_time(response["rows"])
+            report["course_name"] = course_name
+            self.study_time_reports.append(report)
+            known_label = "已知部分合计" if report["unknown_recorded_durations"] else "合计"
+            self.logging.info(
+                f"⏱️ {course_name} | 平台记录 {report['resources']} 个课件，其中完成度 100% 的 {report['completed']} 个 | "
+                f"学习时长{known_label} {format_seconds(report['recorded_seconds'])}"
+            )
+            if report["videos"]:
+                ratio = report["video_recorded_ratio"]
+                ratio_label = f"{ratio:.2%}" if ratio is not None else "未知（学习时长数据不完整）"
+                self.logging.info(
+                    f"   有视频时长数据的课件 {report['videos']} 个 | 视频时长 {format_seconds(report['video_seconds'])} | "
+                    f"对应平台学习时长 {format_seconds(report['video_recorded_seconds'])} | 记录时长/视频时长 {ratio_label}"
+                )
+            if report["unknown_recorded_durations"]:
+                self.logging.warning(f"   ⚠️ {report['unknown_recorded_durations']} 个课件的学习时长缺失或无效，未按 0 秒计算。")
+            if report["completed_short_videos"]:
+                self.logging.warning(
+                    f"   ⚠️ {report['completed_short_videos']} 个已完成视频的平台学习时长少于视频时长；是否达标请核对课程要求。"
+                )
+                for example in report["short_video_examples"]:
+                    self.logging.warning(
+                        f"      {example['name']} | 完成度 100% | 平台学习时长 {format_seconds(example['recorded_seconds'])} | "
+                        f"视频时长 {format_seconds(example['video_seconds'])}"
+                    )
+        except Exception as error:
+            self.stats["errors"] += 1
+            self.stats["duration_report_errors"] += 1
+            self.logging.error(f"❌ {course_name} 学习时长核对失败：{error}；平台学习时长未知，请在官网查看。")
 
     def print_course_structure(
         self, nodes: List[Dict[str, Any]], parent_id: str, indent: int = 0
@@ -172,7 +213,7 @@ class AIMoocHandler:
             if not isinstance(response, dict) or response.get("code") not in (200, "200"):
                 raise RuntimeError(response.get("msg", "保存学习记录失败") if isinstance(response, dict) else "保存学习记录失败")
             self.stats["updated"] += 1
-            self.logging.info(f"{prefix}✅ {resource_name}: {response.get('msg', '保存成功')}")
+            self.logging.info(f"{prefix}✅ {resource_name}: 进度保存请求成功（{response.get('msg', '保存成功')}），平台学习时长待核对")
         except ResourceUnavailable as error:
             self.stats["skipped"] += 1
             self.stats["unavailable"] = self.stats.get("unavailable", 0) + 1

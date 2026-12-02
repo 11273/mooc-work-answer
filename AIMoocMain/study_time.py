@@ -1,0 +1,62 @@
+"""核对平台记录的学习时长，不根据客户端提交值推算计时结果。"""
+import math
+
+from base.util import parse_duration
+
+
+def _seconds(value):
+    if value in (None, "") or isinstance(value, bool):
+        return None
+    try:
+        return parse_duration(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _completed(speed):
+    try:
+        number = float(speed)
+        return math.isfinite(number) and number >= 100
+    except (TypeError, ValueError):
+        return False
+
+
+def format_seconds(value):
+    if value is None:
+        return "未知"
+    hours, remainder = divmod(value, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02}（{value} 秒）"
+
+
+def summarize_study_time(rows):
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("平台学习时长列表格式错误")
+    details = []
+    for row in rows:
+        details.append({
+            "name": row.get("cellName") or row.get("name") or "未知课件",
+            "source_id": row.get("sourceId") or row.get("coursewareId") or row.get("cellId") or row.get("id"),
+            "completed": _completed(row.get("speed")),
+            "recorded_seconds": _seconds(row.get("studyDurations")),
+            "video_seconds": _seconds(row.get("videoTime")),
+        })
+    recorded = [row["recorded_seconds"] for row in details if row["recorded_seconds"] is not None]
+    videos = [row for row in details if row["video_seconds"] is not None and row["video_seconds"] > 0]
+    known_videos = [row for row in videos if row["recorded_seconds"] is not None]
+    short_videos = [row for row in known_videos if row["completed"] and row["recorded_seconds"] < row["video_seconds"]]
+    video_seconds = sum(row["video_seconds"] for row in videos)
+    video_recorded = sum(row["recorded_seconds"] for row in known_videos)
+    return {
+        "resources": len(details),
+        "completed": sum(row["completed"] for row in details),
+        "recorded_seconds": sum(recorded) if recorded or not details else None,
+        "unknown_recorded_durations": len(details) - len(recorded),
+        "videos": len(videos),
+        "video_seconds": video_seconds,
+        "video_recorded_seconds": video_recorded if known_videos or not videos else None,
+        "video_recorded_ratio": video_recorded / video_seconds if videos and len(known_videos) == len(videos) else None,
+        "completed_short_videos": len(short_videos),
+        "short_video_examples": short_videos[:5],
+        "details": details,
+    }

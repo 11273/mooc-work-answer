@@ -186,6 +186,31 @@ class AIMoocApi(BaseAPIClient):
         }
         return self.get(endpoint, params=params)
 
+    def get_cell_study_list(
+        self, course_info_id: str, course_id: str, page_num: int = 1, page_size: int = 100
+    ) -> Any:
+        """读取平台记录的课件学习时长；与已完成课件 ID 列表分开核对。"""
+        return self.get("/course/studyRecord/getCellStudyList", params={
+            "courseInfoId": course_info_id, "courseId": course_id,
+            "pageNum": page_num, "pageSize": page_size,
+        }, origin_response=True)
+
+    def cell_study_list_all(self, course_info_id: str, course_id: str) -> Dict[str, Any]:
+        def fetch_page(page, size):
+            response = self.get_cell_study_list(course_info_id, course_id, page, size)
+            # 兼容未分页的数组响应；分页字典保留 total，交由 collect_rows 校验完整性。
+            if isinstance(response, list):
+                return {"rows": response, "total": len(response)}
+            if isinstance(response, dict) and isinstance(response.get("data"), list):
+                return {"code": response.get("code"), "rows": response["data"],
+                        "total": response.get("total", len(response["data"]))}
+            return response
+
+        rows = collect_rows(fetch_page, row_key=lambda item: (
+            item.get("sourceId") or item.get("coursewareId") or item.get("cellId") or item.get("id")
+        ))
+        return {"rows": rows, "total": len(rows)}
+
     def course_content(self, source_id: str) -> Dict[str, Any]:
         """获取单个课程详细信息"""
         endpoint = f"/teacher/courseContent/{source_id}"
