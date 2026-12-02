@@ -223,9 +223,9 @@ class AIMoocApi(BaseAPIClient):
         parent_id: str,
         study_time: int,
         source_id: str,
-        actual_num: int,
-        last_num: int,
-        total_num: int,
+        actual_num: float,
+        last_num: float,
+        total_num: float,
     ) -> Dict[str, Any]:
         """保存学习记录"""
         endpoint = "/course/studyRecord"

@@ -76,6 +76,18 @@ class StudyTimeSummaryTests(unittest.TestCase):
         self.assertEqual(result["recorded_seconds"], 0)
         self.assertIsNone(result["video_recorded_ratio"])
 
+    def test_official_bim_row_and_missing_rows_match_page_values(self):
+        result = summarize_study_time([
+            {"cellName": "BIM", "videoTime": 111.64, "speed": 62, "studyDurations": 72, "studyTimes": 1},
+            {"cellName": "未学习", "videoTime": 38.88, "speed": None, "studyDurations": None},
+        ])
+        self.assertEqual(result["recorded_seconds"], 72)
+        self.assertAlmostEqual(result["video_seconds"], 150.52)
+        self.assertEqual(result["unknown_recorded_durations"], 1)
+        self.assertEqual(result["completed"], 0)
+        self.assertEqual(format_seconds(72), "00:01:12（72 秒）")
+        self.assertEqual(format_seconds(111.64), "00:01:51（111.64 秒）")
+
 
 class StudyTimeApiTests(unittest.TestCase):
     def setUp(self):

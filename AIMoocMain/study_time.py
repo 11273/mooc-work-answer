@@ -8,7 +8,7 @@ def _seconds(value):
     if value in (None, "") or isinstance(value, bool):
         return None
     try:
-        return parse_duration(value)
+        return parse_duration(value, precise=True)
     except (TypeError, ValueError, OverflowError):
         return None
 
@@ -24,9 +24,10 @@ def _completed(speed):
 def format_seconds(value):
     if value is None:
         return "未知"
-    hours, remainder = divmod(value, 3600)
+    hours, remainder = divmod(int(value), 3600)
     minutes, seconds = divmod(remainder, 60)
-    return f"{hours:02}:{minutes:02}:{seconds:02}（{value} 秒）"
+    label = f"{value:.3f}".rstrip("0").rstrip(".")
+    return f"{hours:02}:{minutes:02}:{seconds:02}（{label} 秒）"
 
 
 def summarize_study_time(rows):

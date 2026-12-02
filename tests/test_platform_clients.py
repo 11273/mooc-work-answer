@@ -153,7 +153,7 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(parse_duration(value), expected)
 
     def test_invalid_duration_rejected(self):
-        for value in [None, "NaN", "inf", "-1", "1:2:3:4"]:
+        for value in [None, "NaN", "inf", "-1", "1:2:3:4", "1e308:00"]:
             with self.subTest(value=value), self.assertRaises((TypeError, ValueError)):
                 parse_duration(value)
 
@@ -168,6 +168,7 @@ class ResourceTests(unittest.TestCase):
     def test_legacy_video_extensions_use_real_duration(self):
         for kind in ["avi", "wmv", "mov", "mpg", "flv"]:
             self.assertEqual(resource_total(kind, {"duration": "00:03:36.542"}), 216)
+            self.assertEqual(resource_total(kind, {"duration": "00:03:36.542"}, precise=True), 216.542)
 
     def test_document_pages_do_not_depend_on_text_conversion_flag(self):
         self.assertEqual(resource_total("doc", {"has_txt_file": False, "page_count": 5}), 5)
@@ -203,15 +204,25 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(handler.stats["errors"], 0)
         handler.client.study_record.assert_not_called()
 
-    def test_progress_uses_actual_resource_parent(self):
+    def test_progress_uses_top_level_chapter_as_observed_in_official_player(self):
         handler = self.ai_handler(False)
         handler.client.study_record.return_value = {"code": 200, "msg": "保存成功"}
         with patch("AIMoocMain.main.time.sleep"):
             handler.handle_resource({"id": "doc", "courseInfoId": "info", "courseId": "course", "parentId": "section",
                                      "fileType": "pdf", "fileUrl": json.dumps({"page_count": 16})}, "chapter")
-        self.assertEqual(handler.client.study_record.call_args.args[2], "section")
+        self.assertEqual(handler.client.study_record.call_args.args[2], "chapter")
         self.assertEqual(handler.client.study_record.call_args.args[-1], 16)
         self.assertEqual(handler.stats["updated"], 1)
+
+    def test_fractional_media_total_is_preserved_in_progress_request(self):
+        handler = self.ai_handler(False)
+        handler.client.study_record.return_value = {"code": 200}
+        with patch("AIMoocMain.main.time.sleep"):
+            handler.handle_resource({"id": "bim", "courseInfoId": "info", "courseId": "course",
+                                     "parentId": "section", "fileType": "video", "videoTime": "111.640"}, "chapter")
+        self.assertEqual(handler.client.study_record.call_args.args[2], "chapter")
+        self.assertEqual(handler.client.study_record.call_args.args[-1], 111.64)
+        self.assertEqual(handler.client.study_record.call_args.args[3], 112)
 
     def test_failed_study_save_is_not_reported_as_success(self):
         handler = self.ai_handler(False)

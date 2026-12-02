@@ -1,3 +1,4 @@
+import math
 import random
 import time
 from typing import List, Dict, Any
@@ -200,15 +201,16 @@ class AIMoocHandler:
             metadata = resource_metadata(node.get("fileUrl"))
             if not metadata.get("duration") and node.get("videoTime"):
                 metadata["videoTime"] = node["videoTime"]
-            total_num = resource_total(file_type, metadata)
+            total_num = resource_total(file_type, metadata, precise=True)
             self.stats["checked"] += 1
             if self.dry_run:
                 self.logging.info(f"{prefix}🔎 {resource_name} ({file_type})，学习数 {total_num}")
                 return
             time.sleep(round(random.uniform(0.5, 1.5), 2))
             response = self.client.study_record(
-                node["courseId"], node["courseInfoId"], node.get("parentId") or parent_id,
-                total_num, source_id, total_num, total_num, total_num,
+                # 官网使用 getCellList 对应的顶层章节 ID，叶子 parentId 可能是节。
+                node["courseId"], node["courseInfoId"], parent_id,
+                math.ceil(total_num), source_id, total_num, total_num, total_num,
             )
             if not isinstance(response, dict) or response.get("code") not in (200, "200"):
                 raise RuntimeError(response.get("msg", "保存学习记录失败") if isinstance(response, dict) else "保存学习记录失败")

@@ -27,14 +27,14 @@ def resource_metadata(value):
     raise ValueError("课件元数据格式错误")
 
 
-def resource_total(file_type, metadata):
+def resource_total(file_type, metadata, *, precise=False):
     file_type = (file_type or "").lower()
     if file_type in VIDEO_TYPES | AUDIO_TYPES:
         for duration in (metadata.get("duration"), metadata.get("videoTime")):
             if duration in (None, ""):
                 continue
             try:
-                seconds = parse_duration(duration)
+                seconds = parse_duration(duration, precise=precise)
             except (TypeError, ValueError):
                 continue
             if seconds > 0:

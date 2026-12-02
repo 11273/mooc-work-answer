@@ -56,12 +56,12 @@ def parse_response(response):
         return None
 
 
-def parse_duration(duration: str) -> int:
+def parse_duration(duration: str, *, precise=False):
     """
-    将 'HH:MM:SS.sss' 或 'HH:MM:SS' 格式的 duration 转换为整数秒数。
+    将时间字符串转换为秒数；默认整数秒，precise=True 时保留小数。
 
     :param duration: 时间字符串，例如 '00:00:20.1670000' 或 '00:00:31'
-    :return: 对应的总秒数（int）
+    :return: 对应的总秒数，precise=True 时为 float，其余为 int。
     """
     parts = str(duration).strip().split(":")
     if not 1 <= len(parts) <= 3:
@@ -72,7 +72,9 @@ def parse_duration(duration: str) -> int:
         if not math.isfinite(number) or number < 0:
             raise ValueError("时长必须是非负有限数值")
         seconds = seconds * 60 + number
-    return int(seconds)
+    if not math.isfinite(seconds):
+        raise ValueError("时长必须是有限数值")
+    return seconds if precise else int(seconds)
 
 
 def get_mp3_duration(mp3_url: str) -> float:
