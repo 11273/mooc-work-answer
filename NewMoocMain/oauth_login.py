@@ -5,6 +5,8 @@ OAuth登录处理器
 用于处理基于重定向的登录流程
 """
 
+import html
+import json
 import socket
 import threading
 import webbrowser
@@ -296,13 +298,15 @@ class OAuthLoginHandler:
                         self.send_header('Cache-Control', 'no-store')
                         self.end_headers()
                         
+                        token_html = html.escape(token)
+                        token_script = json.dumps(token).replace('<', r'\u003c')
                         success_html = f"""
                         <!DOCTYPE html>
                         <html lang="zh-CN">
                         <head>
                             <meta charset="utf-8">
                             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                            <title>已收到登录信息 - MOOC助手</title>
+                            <title>登录成功 - MOOC助手</title>
                             <style>
                                 * {{
                                     margin: 0;
@@ -504,21 +508,23 @@ class OAuthLoginHandler:
                         <body>
                             <div class="container">
                                 <div class="success-icon">🎉</div>
-                                <h1 class="success-title">已收到登录信息</h1>
+                                <h1 class="success-title">登录成功</h1>
                                 <p class="success-message">
-                                    浏览器登录信息已传递给程序。<br>
-                                    请返回程序，等待平台登录验证结果。
+                                    恭喜！您已成功通过OAuth认证登录。<br>
+                                    Token已安全获取，请返回应用程序继续操作。
                                 </p>
                                 
                                 <div class="token-container">
-                                    <div class="token-label">🔐 平台登录验证</div>
-                                    <div class="token-value">
-                                        若程序提示登录失效，请先在官网退出账号并重新登录，再回到程序重试。
+                                    <div class="token-label">🔐 认证令牌</div>
+                                    <div class="token-value" id="tokenValue">
+                                        {token_html}
+                                        <button class="copy-btn" onclick="copyToken()">复制</button>
                                     </div>
                                 </div>
                                 
                                 <div class="actions">
                                     <button class="btn btn-primary" onclick="window.close()">关闭页面</button>
+                                    <button class="btn btn-secondary" onclick="copyToken()">复制Token</button>
                                 </div>
                                 
                                 <div class="countdown">
@@ -532,8 +538,6 @@ class OAuthLoginHandler:
                             </div>
                             
                             <script>
-                                // 清除当前历史记录中的令牌，刷新页面不会重复提交旧回调。
-                                window.history.replaceState(null, '', '/login');
                                 let countdown = 5;
                                 const countdownElement = document.getElementById('countdown');
                                 
@@ -550,6 +554,38 @@ class OAuthLoginHandler:
                                     }}
                                 }}
                                 
+                                function copyToken() {{
+                                    const token = {token_script};
+                                    if (navigator.clipboard) {{
+                                        navigator.clipboard.writeText(token).then(() => {{
+                                            const btn = document.querySelector('.copy-btn');
+                                            const originalText = btn.textContent;
+                                            btn.textContent = '已复制';
+                                            btn.style.background = '#28a745';
+                                            setTimeout(() => {{
+                                                btn.textContent = originalText;
+                                                btn.style.background = '#007bff';
+                                            }}, 2000);
+                                        }});
+                                    }} else {{
+                                        // 兼容旧浏览器
+                                        const textArea = document.createElement('textarea');
+                                        textArea.value = token;
+                                        document.body.appendChild(textArea);
+                                        textArea.select();
+                                        document.execCommand('copy');
+                                        document.body.removeChild(textArea);
+
+                                        const btn = document.querySelector('.copy-btn');
+                                        btn.textContent = '已复制';
+                                        btn.style.background = '#28a745';
+                                        setTimeout(() => {{
+                                            btn.textContent = '复制';
+                                            btn.style.background = '#007bff';
+                                        }}, 2000);
+                                    }}
+                                }}
+
                                 // 启动倒计时
                                 setTimeout(updateCountdown, 1000);
                             </script>

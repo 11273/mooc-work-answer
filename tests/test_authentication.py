@@ -1,4 +1,6 @@
+import html
 import json
+import re
 from http.server import HTTPServer
 import threading
 import unittest
@@ -267,7 +269,7 @@ class InteractiveLoginTests(unittest.TestCase):
 
 
 class OAuthCallbackTests(unittest.TestCase):
-    def test_callback_page_does_not_expose_token_or_claim_platform_login_success(self):
+    def test_callback_page_preserves_token_display_copy_and_original_presentation(self):
         oauth = OAuthLoginHandler()
         with HTTPServer(("127.0.0.1", 0), oauth.create_request_handler()) as server:
             worker = threading.Thread(target=server.handle_request, daemon=True)
@@ -280,13 +282,17 @@ class OAuthCallbackTests(unittest.TestCase):
             worker.join(timeout=3)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.headers["Cache-Control"], "no-store")
-        self.assertIn("已收到登录信息", result.text)
-        self.assertIn("等待平台登录验证结果", result.text)
-        self.assertIn("history.replaceState", result.text)
-        self.assertNotIn("PRIVATE_TOKEN", result.text)
-        self.assertNotIn("copyToken", result.text)
-        self.assertNotIn("<title>登录成功", result.text)
-        self.assertEqual(oauth.token, "PRIVATE_TOKEN'<script>alert(1)</script>")
+        token = "PRIVATE_TOKEN'<script>alert(1)</script>"
+        self.assertIn("<title>登录成功 - MOOC助手</title>", result.text)
+        self.assertIn('id="tokenValue"', result.text)
+        self.assertIn(html.escape(token), result.text)
+        self.assertEqual(result.text.count('onclick="copyToken()"'), 2)
+        self.assertIn("复制Token", result.text)
+        self.assertNotIn("history.replaceState", result.text)
+        self.assertNotIn("<script>alert(1)</script>", result.text)
+        copy_value = re.search(r'const token = (.+);', result.text).group(1)
+        self.assertEqual(json.loads(copy_value), token)
+        self.assertEqual(oauth.token, token)
 
     def test_manual_browser_fallback_keeps_callback_available(self):
         for result in (False, RuntimeError("browser not available")):
