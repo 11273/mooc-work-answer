@@ -4,7 +4,7 @@ import textwrap
 from typing import Dict, Any, Optional, List
 
 from MoocMain.log import Logger
-from base.api_client import BaseAPIClient
+from base.api_client import AuthenticationError, BaseAPIClient
 from base.pagination import collect_rows
 
 logging = Logger(__name__).get_log()
@@ -43,22 +43,26 @@ class AIMoocApi(BaseAPIClient):
 
     def login(self) -> None:
         """登录逻辑"""
+        self.access_token = None
+        self.user_info = {}
+        self.user_id = None
+        self.session.headers.pop("Authorization", None)
         # 如果没有提供token，使用用户名密码登录
         if not self.token:
             logging.info("🔐 使用用户名密码登录...")
             self.token = self._get_sso_token()
             if not self.token:
-                logging.error("❌ 登录失败，未获取到 token")
-                return
+                raise AuthenticationError("未获取到统一登录信息，请重新登录。")
         else:
             logging.info("🔐 使用OAuth登录获取的token...")
 
         self.access_token = self._get_access_token(self.token)
-        if self.access_token:
-            self.set_auth_token(self.access_token)
-            self.get_info()
-        else:
-            logging.error("❌ 登录失败")
+        self.set_auth_token(self.access_token)
+        if not self.get_info():
+            self.access_token = None
+            self.session.headers.pop("Authorization", None)
+            raise AuthenticationError("平台未能确认账号登录状态，请检查网络或在官网重新登录后重试。",
+                                      reauthenticate=self.last_status_code in (200, 401, 403))
 
     def _get_sso_token(self) -> Optional[str]:
         """第一步：调用 SSO 登录，获取 token"""
@@ -77,22 +81,13 @@ class AIMoocApi(BaseAPIClient):
         token = result
         return token
 
-    def _get_access_token(self, token: str) -> Optional[str]:
-        """第二步：使用 token 获取 access_token"""
-        pass_login_url = f"/auth/passLogin?token={token}"
-        result = self.get(pass_login_url)
-
-        if isinstance(result, dict) and "access_token" in result:
-            return result["access_token"]
-        return None
-
-    def get_info(self) -> None:
+    def get_info(self) -> bool:
         """获取用户信息"""
         endpoint = "/system/baseUser/info"
-        user = self.get(endpoint) or {}
-        if not isinstance(user, dict):
+        user = self.get(endpoint)
+        if not isinstance(user, dict) or not (user.get("id") or user.get("userId")):
             logging.error("❌ 获取用户信息失败，请重新登录")
-            return
+            return False
         self.user_info = user if isinstance(user, dict) else {}
         self.user_id = _parse_jwt_user_id(self.access_token) or str(
             self.user_info.get("id") or self.user_info.get("userId") or ""
@@ -127,6 +122,7 @@ class AIMoocApi(BaseAPIClient):
             """
             )
         )
+        return True
 
     def my_course_list(
         self, page_num: int = 1, page_size: int = 6, query_type: int = 1, flag: int = 1

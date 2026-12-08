@@ -22,6 +22,9 @@ from MoocMain.log import Logger, is_dev_mode
 import NewMoocMain.init_mooc as NewMoocInit
 from ZYKMoocMain.main import ZYKMoocHandler
 from AIMoocMain.main import AIMoocHandler
+from AIMoocMain.api import AIMoocApi
+from ZYKMoocMain.api import ZYKMoocApi
+from base.api_client import AuthenticationError
 from update import check_for_updates
 
 # ****************************************** 常量定义 ******************************************
@@ -61,6 +64,7 @@ SUB_BORDER_WIDTH = 50
 # 命令行：python StartWork.py -dev → 过程日志 + summary/json/raw；正式模式干净输出
 IS_DEV = is_dev_mode()
 CHECK_ONLY = '--check' in sys.argv[1:]
+MAX_LOGIN_ATTEMPTS = 3
 
 # 版本选项
 VERSION_OPTIONS = {
@@ -449,8 +453,8 @@ def get_login_info() -> Tuple[str, str, str]:
         token = oauth_login(timeout=300)
         
         if token:
-            logger.info("✅ OAuth登录成功")
-            record_config("OAuth登录", "成功")
+            logger.info("🔐 已收到浏览器登录信息，接下来验证平台登录状态")
+            record_config("OAuth回调", "已收到登录信息")
             return "", "", token  # 返回空的用户名密码和token
         else:
             logger.error("❌ OAuth登录失败")
@@ -477,6 +481,32 @@ def get_login_info() -> Tuple[str, str, str]:
             sleep(0.2)
             input('程序退出')
             exit(0)
+
+def get_authenticated_client(client_class):
+    """验证平台登录，失败时让用户修复浏览器会话后有限次重试。"""
+    previous_token = None
+    for attempt in range(1, MAX_LOGIN_ATTEMPTS + 1):
+        username, password, token = get_login_info()
+        try:
+            client = client_class(token=token, username=username, password=password)
+        except AuthenticationError as error:
+            logger.error("❌ %s", error)
+            record_config("平台登录", "验证失败")
+            if error.reauthenticate:
+                site = "https://zyk.icve.com.cn/" if client_class is ZYKMoocApi else "https://ai.icve.com.cn/"
+                logger.warning("请先打开 %s 退出账号并重新登录，或使用无痕窗口完成新的登录，再回到程序重试。", site)
+                if token and token == previous_token:
+                    logger.warning("浏览器再次返回了同一份无效登录信息；请先处理官网登录状态，仅刷新回调页面无效。")
+            previous_token = token
+            if attempt == MAX_LOGIN_ATTEMPTS:
+                logger.error("已连续尝试 %s 次登录，请处理官网登录状态或网络问题后重新启动程序。", attempt)
+                raise
+            if not sys.stdin.isatty() or not get_user_choice("处理完成后，是否重新打开浏览器登录", default="n"):
+                raise
+        else:
+            record_config("平台登录", "验证成功")
+            return client
+
 
 def get_skip_course_config() -> Optional[str]:
     """获取跳过课程配置"""
@@ -542,17 +572,13 @@ def get_ai_answer_config() -> Tuple[bool, bool]:
 
 def handle_resource_library(version: int):
     """处理资源库版本"""
-    username, password, token = get_login_info()
+    client = get_authenticated_client(ZYKMoocApi)
     skip_keywords = get_skip_course_config()
     
     logger.info(f"┃🚀 启动{VERSION_OPTIONS[version]}版本┃")
     log_user_config()  # 记录完整配置
     
-    # 根据登录方式调用不同的参数
-    if token:
-        handler = ZYKMoocHandler(jump_content=skip_keywords, token=token, dry_run=CHECK_ONLY)
-    else:
-        handler = ZYKMoocHandler(username, password, skip_keywords, dry_run=CHECK_ONLY)
+    handler = ZYKMoocHandler(jump_content=skip_keywords, dry_run=CHECK_ONLY, client=client)
     if not handler.success:
         raise RuntimeError("资源库学习管理存在失败项，请检查上方错误")
 
@@ -578,12 +604,12 @@ def handle_mooc_or_classroom(version: int):
 
 def handle_ai_mooc(version: int):
     """处理AI MOOC"""
-    username, password, token = get_login_info()
+    client = get_authenticated_client(AIMoocApi)
     skip_keywords = get_skip_course_config()
 
     logger.info(f"┃🚀 启动{VERSION_OPTIONS[version]}版本┃")
     log_user_config()  # 记录完整配置
-    handler = AIMoocHandler(jump_content=skip_keywords, token=token, username=username, password=password, dry_run=CHECK_ONLY)
+    handler = AIMoocHandler(jump_content=skip_keywords, dry_run=CHECK_ONLY, client=client)
     if not handler.success:
         raise RuntimeError("MOOC 学习管理存在失败项，请检查上方错误")
 
@@ -593,13 +619,10 @@ def handle_export_questions(version: int):
         logger.error("❌ 题目导出目前仅支持「常规 MOOC / AI 优课」，请重新选择版本 0")
         return
 
-    username, password, token = get_login_info()
-
     # 复用同一 client：登录 → 拉课程 → 选择 → 传给导出器（避免二次 OAuth）
-    from AIMoocMain.api import AIMoocApi
     from AIMoocMain.export_questions import QuizExportHandler
 
-    client = AIMoocApi(token=token, username=username, password=password)
+    client = get_authenticated_client(AIMoocApi)
     course_status = get_export_course_status_choice()
     course_rows = get_export_courses(client, course_status)
     if not course_rows:
@@ -661,24 +684,26 @@ def handle_export_questions(version: int):
     if not exporter.success:
         raise RuntimeError("题目导出存在失败项，请根据上方接口或文件错误重试")
 
-def print_exit_message():
+def print_exit_message(completed: bool = False):
     """打印退出信息"""
-    message = textwrap.dedent("""
+    status = "✅ 程序运行完成" if completed else "ℹ️ 程序已停止，请查看上方提示"
+    message = textwrap.dedent(f"""
         ┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
-        ┃ ✅ 程序结束，如遇错误请重新运行                   
-        ┃ 🔄 多次重复错误请提交 Github 反馈！               
+        ┃ {status}
+        ┃ 本次运行结束，可重新启动程序。
         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
     """)
     logger.info(message)
     sleep(0.2)
-    input('按回车键退出...')
+    if sys.stdin.isatty():
+        input('按回车键退出...')
 
 def main():
     """主函数"""
-    print_startup_info()
-    time.sleep(1)
-
+    completed = False
     try:
+        print_startup_info()
+        time.sleep(1)
         # 记录程序启动时间和版本
         record_config("程序版本", APP_VERSION)
         record_config("启动时间", time.strftime("%Y-%m-%d %H:%M:%S"))
@@ -696,16 +721,24 @@ def main():
             handle_mooc_or_classroom(version)
         
         logger.info("┃✅ 本次程序运行完成，正常结束 ✅┃")
+        completed = True
+        return 0
         
     except KeyboardInterrupt:
         logger.info("┃❌ 用户手动终止程序，正在安全退出...┃")
         record_config("程序状态", "用户手动终止")
+        return 130
+    except AuthenticationError:
+        logger.error("❌ 登录未完成，已停止后续操作。请按上方提示处理后重试。")
+        record_config("程序状态", "登录验证失败")
+        return 1
     except Exception as e:
         logger.exception(f"┃⛔ 发生错误，请检查输入或提交 Github 反馈 ⛔┃ {e}")
         record_config("程序状态", f"异常终止: {str(e)}")
+        return 1
     finally:
         record_config("结束时间", time.strftime("%Y-%m-%d %H:%M:%S"))
-        print_exit_message()
+        print_exit_message(completed)
 
 if __name__ == '__main__':
     if '--self-test' in sys.argv[1:]:
@@ -713,4 +746,4 @@ if __name__ == '__main__':
         from base.package_check import run_package_check
         print(json.dumps(run_package_check(APP_VERSION)))
     else:
-        main()
+        sys.exit(main())

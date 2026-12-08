@@ -293,6 +293,7 @@ class OAuthLoginHandler:
                         # 发送成功响应
                         self.send_response(200)
                         self.send_header('Content-type', 'text/html; charset=utf-8')
+                        self.send_header('Cache-Control', 'no-store')
                         self.end_headers()
                         
                         success_html = f"""
@@ -301,7 +302,7 @@ class OAuthLoginHandler:
                         <head>
                             <meta charset="utf-8">
                             <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                            <title>登录成功 - MOOC助手</title>
+                            <title>已收到登录信息 - MOOC助手</title>
                             <style>
                                 * {{
                                     margin: 0;
@@ -503,23 +504,21 @@ class OAuthLoginHandler:
                         <body>
                             <div class="container">
                                 <div class="success-icon">🎉</div>
-                                <h1 class="success-title">登录成功</h1>
+                                <h1 class="success-title">已收到登录信息</h1>
                                 <p class="success-message">
-                                    恭喜！您已成功通过OAuth认证登录。<br>
-                                    Token已安全获取，请返回应用程序继续操作。
+                                    浏览器登录信息已传递给程序。<br>
+                                    请返回程序，等待平台登录验证结果。
                                 </p>
                                 
                                 <div class="token-container">
-                                    <div class="token-label">🔐 认证令牌</div>
-                                    <div class="token-value" id="tokenValue">
-                                        {token}
-                                        <button class="copy-btn" onclick="copyToken()">复制</button>
+                                    <div class="token-label">🔐 平台登录验证</div>
+                                    <div class="token-value">
+                                        若程序提示登录失效，请先在官网退出账号并重新登录，再回到程序重试。
                                     </div>
                                 </div>
                                 
                                 <div class="actions">
                                     <button class="btn btn-primary" onclick="window.close()">关闭页面</button>
-                                    <button class="btn btn-secondary" onclick="copyToken()">复制Token</button>
                                 </div>
                                 
                                 <div class="countdown">
@@ -533,6 +532,8 @@ class OAuthLoginHandler:
                             </div>
                             
                             <script>
+                                // 清除当前历史记录中的令牌，刷新页面不会重复提交旧回调。
+                                window.history.replaceState(null, '', '/login');
                                 let countdown = 5;
                                 const countdownElement = document.getElementById('countdown');
                                 
@@ -546,38 +547,6 @@ class OAuthLoginHandler:
                                         window.close();
                                     }} else {{
                                         setTimeout(updateCountdown, 1000);
-                                    }}
-                                }}
-                                
-                                function copyToken() {{
-                                    const token = '{token}';
-                                    if (navigator.clipboard) {{
-                                        navigator.clipboard.writeText(token).then(() => {{
-                                            const btn = document.querySelector('.copy-btn');
-                                            const originalText = btn.textContent;
-                                            btn.textContent = '已复制';
-                                            btn.style.background = '#28a745';
-                                            setTimeout(() => {{
-                                                btn.textContent = originalText;
-                                                btn.style.background = '#007bff';
-                                            }}, 2000);
-                                        }});
-                                    }} else {{
-                                        // 兼容旧浏览器
-                                        const textArea = document.createElement('textarea');
-                                        textArea.value = token;
-                                        document.body.appendChild(textArea);
-                                        textArea.select();
-                                        document.execCommand('copy');
-                                        document.body.removeChild(textArea);
-                                        
-                                        const btn = document.querySelector('.copy-btn');
-                                        btn.textContent = '已复制';
-                                        btn.style.background = '#28a745';
-                                        setTimeout(() => {{
-                                            btn.textContent = '复制';
-                                            btn.style.background = '#007bff';
-                                        }}, 2000);
                                     }}
                                 }}
                                 
@@ -1076,15 +1045,17 @@ class OAuthLoginHandler:
         redirect_url = f"http://localhost:{self.port}/login"
         login_url = f"https://sso.icve.com.cn/sso/auth?mode=simple&source=2&redirect={redirect_url}"
         
-        logger.info(f"🌐 浏览器已打开，请完成登录...")
+        logger.info("🌐 浏览器登录地址（也可复制到无痕窗口）：%s", login_url)
         
         try:
-            webbrowser.open(login_url)
+            if webbrowser.open(login_url):
+                logger.info("🌐 浏览器已打开，请完成登录...")
+            else:
+                logger.warning("无法自动打开浏览器，请手动打开上方链接完成登录。")
             return True
         except Exception as e:
-            logger.error(f"❌ 无法打开浏览器: {e}")
-            logger.info(f"请手动打开以下URL进行登录: {login_url}")
-            return False
+            logger.warning("无法自动打开浏览器（%s），请手动打开上方链接完成登录。", type(e).__name__)
+            return True
     
     def wait_for_token(self, timeout=300):
         """等待token获取"""
@@ -1162,7 +1133,6 @@ if __name__ == "__main__":
     token = oauth_login()
     
     if token:
-        print(f"✅ 登录成功！")
-        print(f"🎯 Token: {token}")
+        print("🔐 已收到浏览器登录信息，请通过平台接口继续验证登录状态。")
     else:
-        print("❌ 登录失败！") 
+        print("❌ 登录失败！")
