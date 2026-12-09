@@ -192,6 +192,7 @@ class ResourceTests(unittest.TestCase):
         handler = AIMoocHandler.__new__(AIMoocHandler)
         handler.client = Mock()
         handler.dry_run = dry_run
+        handler.target_seconds = None
         handler.study_record_list = set()
         handler.stats = {"courses": 0, "checked": 0, "updated": 0, "skipped": 0, "errors": 0}
         handler.logging = logging.getLogger("resource-test")
@@ -217,12 +218,15 @@ class ResourceTests(unittest.TestCase):
     def test_fractional_media_total_is_preserved_in_progress_request(self):
         handler = self.ai_handler(False)
         handler.client.study_record.return_value = {"code": 200}
-        with patch("AIMoocMain.main.time.sleep"):
+        with patch("AIMoocMain.main.MediaStudySession") as session:
+            session.return_value.remaining_seconds = 0
+            session.return_value.state.seconds = 112
+            session.return_value.target = 112
             handler.handle_resource({"id": "bim", "courseInfoId": "info", "courseId": "course",
                                      "parentId": "section", "fileType": "video", "videoTime": "111.640"}, "chapter")
-        self.assertEqual(handler.client.study_record.call_args.args[2], "chapter")
-        self.assertEqual(handler.client.study_record.call_args.args[-1], 111.64)
-        self.assertEqual(handler.client.study_record.call_args.args[3], 112)
+        self.assertEqual(session.call_args.args[2], "chapter")
+        self.assertEqual(session.call_args.args[3], 111.64)
+        handler.client.study_record.assert_not_called()
 
     def test_failed_study_save_is_not_reported_as_success(self):
         handler = self.ai_handler(False)

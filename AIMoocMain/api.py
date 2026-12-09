@@ -182,6 +182,12 @@ class AIMoocApi(BaseAPIClient):
         }
         return self.get(endpoint, params=params)
 
+    def get_cell_study_info(self, course_info_id: str, course_id: str, source_id: str) -> Any:
+        """读取单个课件的累计时长和播放位置；保留 data=null 与接口失败的区别。"""
+        return self.get("/course/studyRecord/getCellStudyInfo", params={
+            "courseInfoId": course_info_id, "courseId": course_id, "sourceId": source_id,
+        }, origin_response=True)
+
     def get_cell_study_list(
         self, course_info_id: str, course_id: str, page_num: int = 1, page_size: int = 100
     ) -> Any:

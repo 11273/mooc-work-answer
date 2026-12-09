@@ -88,6 +88,15 @@ class StudyTimeSummaryTests(unittest.TestCase):
         self.assertEqual(format_seconds(72), "00:01:12（72 秒）")
         self.assertEqual(format_seconds(111.64), "00:01:51（111.64 秒）")
 
+    def test_official_whole_second_rounding_does_not_create_a_false_shortage(self):
+        result = summarize_study_time([
+            {"speed": 100, "videoTime": 24.44, "studyDurations": 24},
+            {"speed": 100, "videoTime": 111.64, "studyDurations": 112},
+            {"speed": 100, "videoTime": 24.5, "studyDurations": 24},
+        ])
+        self.assertEqual(result["completed_short_videos"], 1)
+        self.assertEqual(result["short_video_examples"][0]["video_seconds"], 24.5)
+
 
 class StudyTimeApiTests(unittest.TestCase):
     def setUp(self):
@@ -99,6 +108,14 @@ class StudyTimeApiTests(unittest.TestCase):
         self.api.get.assert_called_once_with("/course/studyRecord/getCellStudyList", params={
             "courseInfoId": "info", "courseId": "course", "pageNum": 2, "pageSize": 100,
         }, origin_response=True)
+
+    def test_single_resource_read_preserves_null_and_business_errors(self):
+        for response in ({"code": 200, "data": None}, {"code": 401}, None):
+            self.api.get = Mock(return_value=response)
+            self.assertEqual(self.api.get_cell_study_info("info", "course", "video"), response)
+            self.api.get.assert_called_once_with("/course/studyRecord/getCellStudyInfo", params={
+                "courseInfoId": "info", "courseId": "course", "sourceId": "video",
+            }, origin_response=True)
 
     def test_same_course_id_does_not_collapse_different_resources(self):
         self.api.get_cell_study_list = Mock(side_effect=[
@@ -132,17 +149,23 @@ class StudyTimeFlowTests(unittest.TestCase):
         }], "total": 1}
         client.study_design_list.return_value = [{"id": "chapter"}]
         client.study_record_list.return_value = ["video"]
-        client.get_cell_list.return_value = [{"id": "video", "fileType": "video", "name": "1.3.2 TRIZ理论"}]
+        client.get_cell_list.return_value = [{
+            "id": "video", "courseInfoId": "info", "courseId": "course",
+            "fileType": "video", "videoTime": 712, "name": "1.3.2 TRIZ理论",
+        }]
+        client.get_cell_study_info.return_value = {"code": 200, "data": {
+            "speed": 100, "studyDuration": 5, "actualNum": 712, "lastNum": 712,
+        }}
         client.cell_study_list_all.return_value = {"rows": [{
             "sourceId": "video", "cellName": "1.3.2 TRIZ理论", "speed": 100,
             "studyDurations": 5, "videoTime": 712,
         }]}
         return client
 
-    def test_completed_courses_are_audited_without_rewriting_progress(self):
+    def test_completed_courses_are_audited_and_show_supplement_plan_in_read_only_mode(self):
         client = self.client()
         with self.assertLogs("AIMoocMain.main", level=logging.INFO) as messages:
-            handler = AIMoocHandler(client=client)
+            handler = AIMoocHandler(client=client, dry_run=True)
         self.assertTrue(handler.success)
         client.study_record.assert_not_called()
         client.cell_study_list_all.assert_called_once_with("info", "course")
@@ -151,6 +174,8 @@ class StudyTimeFlowTests(unittest.TestCase):
         self.assertIn("712 秒", output)
         self.assertIn("0.70%", output)
         self.assertIn("学习时长少于视频时长", output)
+        self.assertIn("707 秒", output)
+        client.get_cell_study_info.assert_called_once_with("info", "course", "video")
 
     def test_read_only_check_shows_times_and_never_saves_progress(self):
         client = self.client()
@@ -174,11 +199,11 @@ class StudyTimeFlowTests(unittest.TestCase):
         self.assertIn("平台学习时长未知", "\n".join(messages.output))
         client.study_record.assert_not_called()
 
-    def test_save_response_is_reported_as_a_progress_request_only(self):
+    def test_document_save_response_is_reported_as_a_progress_request_only(self):
         client = self.client()
         client.study_record_list.return_value = []
         client.get_cell_list.return_value = [{
-            "id": "video", "courseId": "course", "courseInfoId": "info", "fileType": "video", "videoTime": 712,
+            "id": "doc", "courseId": "course", "courseInfoId": "info", "fileType": "pdf", "fileUrl": {"page_count": 16},
         }]
         client.study_record.return_value = {"code": 200, "msg": "操作完成"}
         with patch("AIMoocMain.main.time.sleep"), self.assertLogs("AIMoocMain.main", level=logging.INFO) as messages:
