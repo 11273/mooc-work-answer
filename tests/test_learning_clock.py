@@ -293,30 +293,22 @@ class MediaStudySessionTests(unittest.TestCase):
 
 
 class StudyTimeChoiceTests(unittest.TestCase):
-    def test_default_choice(self):
-        with patch("builtins.input", return_value=""):
-            self.assertIsNone(StartWork.get_study_time_target())
-
-    def test_invalid_input_is_reprompted_and_target_is_cumulative(self):
-        with patch("builtins.input", side_effect=["x", "2", "0", "-1", "1.5", "", "60"]):
-            self.assertEqual(StartWork.get_study_time_target(), 60)
-
     def test_read_only_mode_does_not_prompt_for_timing_target(self):
         with patch.object(StartWork, "CHECK_ONLY", True), \
                 patch.object(StartWork, "get_authenticated_client"), \
                 patch.object(StartWork, "get_skip_course_config", return_value=""), \
-                patch.object(StartWork, "get_study_time_target") as choice, \
+                patch("AIMoocMain.study_cli.StudyTimeCLI") as choice, \
                 patch.object(StartWork, "AIMoocHandler") as handler:
             StartWork.handle_ai_mooc(0)
         choice.assert_not_called()
         self.assertTrue(handler.call_args.kwargs["dry_run"])
         self.assertIsNone(handler.call_args.kwargs["target_seconds"])
 
-    def test_cli_passes_custom_cumulative_target_to_handler(self):
+    def test_cli_uses_the_plan_flow_after_authentication(self):
         with patch.object(StartWork, "CHECK_ONLY", False), \
                 patch.object(StartWork, "get_authenticated_client"), \
-                patch.object(StartWork, "get_skip_course_config", return_value=""), \
-                patch.object(StartWork, "get_study_time_target", return_value=60), \
-                patch.object(StartWork, "AIMoocHandler") as handler:
+                patch.object(StartWork, "get_skip_course_config") as skip, \
+                patch("AIMoocMain.study_cli.StudyTimeCLI") as workflow:
             StartWork.handle_ai_mooc(0)
-        self.assertEqual(handler.call_args.kwargs["target_seconds"], 60)
+        workflow.return_value.run.assert_called_once()
+        skip.assert_not_called()

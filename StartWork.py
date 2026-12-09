@@ -74,7 +74,7 @@ VERSION_OPTIONS = {
 
 # 功能选项
 WORK_MODE_OPTIONS = {
-    1: "学习管理（刷课/进度）",
+    1: "学习管理（真实计时、补时与时长目标）",
     2: "导出题目（作业/测验/考试，含正确答案）"
 }
 
@@ -602,40 +602,19 @@ def handle_mooc_or_classroom(version: int):
         token=token
     )
 
-def get_study_time_target() -> Optional[int]:
-    """指定的是每个媒体的目标累计秒数，已有记录会扣除。"""
-    print_subsection_header("媒体计时目标")
-    logger.info("  1. 按视频/音频时长（默认，同时补足进度和累计时长）")
-    logger.info("  2. 指定每个视频/音频的目标累计时长（秒）")
-    logger.info("已有时长会扣除；100% 但时长不足的课件同样会补。按真实时间运行，可 Ctrl+C 停止后继续。")
-    while True:
-        choice = input("* 请选择计时目标 [1-2] (默认1): ").strip() or "1"
-        if choice == "1":
-            record_config("媒体计时目标", "按媒体时长")
-            return None
-        if choice == "2":
-            while True:
-                raw = input("* 每个媒体的目标累计时长（正整数秒）: ").strip()
-                if raw.isascii() and raw.isdecimal() and int(raw) > 0:
-                    target = int(raw)
-                    record_config("媒体计时目标", f"每个媒体累计 {target} 秒")
-                    logger.info("目标小于媒体时长时会保留部分进度；再次执行相同目标只补差额。")
-                    return target
-                logger.warning("请输入正整数秒，例如 60。")
-        else:
-            logger.warning("请选择 1 或 2。")
-
-
 def handle_ai_mooc(version: int):
-    """处理AI MOOC"""
+    """学习管理：先明确范围和目标，查看计划后再真实计时。"""
     client = get_authenticated_client(AIMoocApi)
-    skip_keywords = get_skip_course_config()
-    target_seconds = None if CHECK_ONLY else get_study_time_target()
-
     logger.info(f"┃🚀 启动{VERSION_OPTIONS[version]}版本┃")
-    log_user_config()  # 记录完整配置
-    handler = AIMoocHandler(jump_content=skip_keywords, dry_run=CHECK_ONLY, client=client, target_seconds=target_seconds)
-    if not handler.success:
+    if CHECK_ONLY:
+        skip_keywords = get_skip_course_config()
+        handler = AIMoocHandler(jump_content=skip_keywords, dry_run=True, client=client, target_seconds=None)
+        success = handler.success
+    else:
+        from AIMoocMain.study_cli import StudyTimeCLI
+        success = StudyTimeCLI(client, logger).run()
+    log_user_config()
+    if not success:
         raise RuntimeError("MOOC 学习管理存在失败项，请检查上方错误")
 
 def handle_export_questions(version: int):

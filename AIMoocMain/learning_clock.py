@@ -24,10 +24,48 @@ class StudyState:
     position: float
     completed: bool
     speed: float = 0
+    total: float | None = None
+    fresh: bool = False
+
+
+def read_study_state(client, node, total, *, completed=False, preserve_progress=False):
+    """区分未学习、无效响应和已有记录，供预览与执行复用同一口径。"""
+    response = client.get_cell_study_info(node["courseInfoId"], node["courseId"], node["id"])
+    if not isinstance(response, dict) or response.get("code") not in (200, "200") or "data" not in response:
+        raise RuntimeError("读取课件学习记录失败，未开始计时或继续上报")
+    record = response["data"]
+    if record is None:
+        if completed:
+            raise RuntimeError("已完成课件缺少学习记录，无法确定需要补足的时长")
+        return StudyState(0, 0, 0, False, total=total, fresh=True)
+    if not isinstance(record, dict):
+        raise RuntimeError("课件学习记录格式错误")
+    if record.get("sourceId") not in (None, "", node["id"]):
+        raise RuntimeError("平台返回的课件 ID 不一致")
+    seconds = _seconds(record.get("studyDuration"))
+    if seconds is None:
+        raise RuntimeError("平台累计学习时长缺失或无效，不能按零秒补时")
+    if preserve_progress:
+        actual, position = _seconds(record.get("actualNum")), _seconds(record.get("lastNum"))
+        saved_total, speed = _seconds(record.get("totalNum")), _seconds(record.get("speed"))
+        if actual is None or position is None or saved_total is None or saved_total <= 0 or speed is None or speed > 100:
+            raise RuntimeError("平台原阅读进度或页数无效，不能在加时过程中改写进度")
+        return StudyState(seconds, actual, position, _completed(speed), speed, saved_total)
+    if completed or _completed(record.get("speed")):
+        return StudyState(seconds, total, total, True, 100)
+    speed = _seconds(record.get("speed"))
+    if speed is None or speed > 100:
+        raise RuntimeError("平台完成度缺失或无效")
+    actual = _seconds(record.get("actualNum"))
+    position = _seconds(record.get("lastNum"))
+    if actual is None or position is None:
+        raise RuntimeError("平台播放位置缺失或无效，不能猜测进度")
+    return StudyState(seconds, min(total, max(actual, position)), min(total, position), False, speed)
 
 
 class MediaStudySession:
-    def __init__(self, client, node, parent_id, duration, logger, *, target_seconds=None, completed=False):
+    def __init__(self, client, node, parent_id, duration, logger, *, target_seconds=None, completed=False,
+                 advance_progress=True, finish_progress=None):
         validate_target_seconds(target_seconds)
         if isinstance(duration, bool) or not math.isfinite(duration) or duration <= 0:
             raise ValueError("媒体时长必须是正数")
@@ -37,16 +75,22 @@ class MediaStudySession:
         self.duration = duration
         self.logger = logger
         self.custom_target = target_seconds is not None
+        self.advance_progress = advance_progress
+        self.finish_progress = (not self.custom_target) if finish_progress is None else finish_progress
+        if not advance_progress and (not self.custom_target or self.finish_progress):
+            raise ValueError("文档等课件需要指定时长目标，并保留原有阅读进度")
         self.target = target_seconds if self.custom_target else media_target_seconds(duration)
         self.completed_hint = completed
         self.state = self._read_state()
+        if not self.advance_progress:
+            self.duration = self.state.total
         self.initial = self.state
         self.report_count = 0
         self.elapsed = 0.0
         self._submitted = 0
         self._pending = False
         # 默认模式同时补足进度；指定目标可以小于媒体时长，保留实际部分进度。
-        self._play_seconds = 0 if self.custom_target or self.state.completed else duration - self.state.position
+        self._play_seconds = duration - self.state.position if self.finish_progress and not self.state.completed else 0
 
     @property
     def remaining_seconds(self):
@@ -54,34 +98,8 @@ class MediaStudySession:
         return max(0, self.target - self.state.seconds, play_remaining)
 
     def _read_state(self):
-        response = self.client.get_cell_study_info(
-            self.node["courseInfoId"], self.node["courseId"], self.node["id"]
-        )
-        if not isinstance(response, dict) or response.get("code") not in (200, "200") or "data" not in response:
-            raise RuntimeError("读取课件学习记录失败，未开始计时或继续上报")
-        record = response["data"]
-        if record is None:
-            if self.completed_hint:
-                raise RuntimeError("已完成课件缺少学习记录，无法确定需要补足的时长")
-            return StudyState(0, 0, 0, False)
-        if not isinstance(record, dict):
-            raise RuntimeError("课件学习记录格式错误")
-        if record.get("sourceId") not in (None, "", self.node["id"]):
-            raise RuntimeError("平台返回的课件 ID 不一致")
-        seconds = _seconds(record.get("studyDuration"))
-        if seconds is None:
-            raise RuntimeError("平台累计学习时长缺失或无效，不能按零秒补时")
-        completed = self.completed_hint or _completed(record.get("speed"))
-        if completed:
-            return StudyState(seconds, self.duration, self.duration, True, 100)
-        speed = _seconds(record.get("speed"))
-        if speed is None or speed > 100:
-            raise RuntimeError("平台完成度缺失或无效")
-        actual = _seconds(record.get("actualNum"))
-        position = _seconds(record.get("lastNum"))
-        if actual is None or position is None:
-            raise RuntimeError("平台播放位置缺失或无效，不能猜测进度")
-        return StudyState(seconds, min(self.duration, max(actual, position)), min(self.duration, position), False, speed)
+        return read_study_state(self.client, self.node, self.duration, completed=self.completed_hint,
+                                preserve_progress=not self.advance_progress)
 
     def _confirm(self, before, delta, actual, position):
         error = None
@@ -90,6 +108,8 @@ class MediaStudySession:
                 time.sleep(0.25)
             try:
                 current = self._read_state()
+                if not self.advance_progress and current.total != self.duration:
+                    raise RuntimeError("文档页数在执行过程中发生变化，已停止计时")
                 # 平台将播放位置保存为整数；时长则必须确认本次增量确实已入账。
                 if (current.seconds + EPSILON >= before.seconds + delta
                         and current.actual + EPSILON >= math.floor(actual)
@@ -101,11 +121,19 @@ class MediaStudySession:
         raise RuntimeError(f"上报结果未确认：{error}；本课件已停止，重跑会先读取平台记录，不会直接重发")
 
     def _send(self, delta):
+        if not self.advance_progress:
+            # 文档书签可能刚在官网被用户修改，发送前重新读取，避免沿用旧页码。
+            self.state = self._read_state()
+            if self.state.total != self.duration:
+                raise RuntimeError("文档页数发生变化，已停止计时，请重新读取计划")
+            delta = min(delta, math.ceil(max(0, self.target - self.state.seconds)))
+            if not delta:
+                return
         before = self.state
-        position = min(self.duration, self.initial.position + self.elapsed)
-        if self.duration - position < EPSILON:
+        position = min(self.duration, self.initial.position + self.elapsed) if self.advance_progress else before.position
+        if self.advance_progress and self.duration - position < EPSILON:
             position = self.duration
-        actual = max(before.actual, self.initial.actual, position)
+        actual = max(before.actual, self.initial.actual, position) if self.advance_progress else before.actual
         position = max(before.position, position)
         self._pending = True
         # 请求失败仍先回读：超时可能发生在服务端已经保存之后，不能盲目重发。
@@ -127,8 +155,11 @@ class MediaStudySession:
 
     def _delta(self):
         delta = min(5, media_target_seconds(self.elapsed) - self._submitted) if self.elapsed >= 0.5 else 0
-        if self.custom_target:
-            delta = min(delta, math.ceil(max(0, self.target - self.state.seconds)))
+        remaining = math.ceil(max(0, self.target - self.state.seconds))
+        if remaining:
+            delta = min(delta, remaining)
+        elif not self.finish_progress or self.state.completed:
+            delta = 0
         return max(0, delta)
 
     def run(self):
@@ -155,7 +186,7 @@ class MediaStudySession:
                         f"目标 {format_seconds(self.target)}"
                     )
                     last_log = now
-            if not self.custom_target and not self.state.completed:
+            if self.finish_progress and not self.state.completed:
                 raise RuntimeError("平台时长已回读，但尚未确认完成度 100%，请核对官网记录")
             return self.state
         except KeyboardInterrupt:
