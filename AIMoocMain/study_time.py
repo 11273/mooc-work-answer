@@ -30,6 +30,11 @@ def format_seconds(value):
     return f"{hours:02}:{minutes:02}:{seconds:02}（{label} 秒）"
 
 
+def media_target_seconds(duration):
+    """官网以 Math.round 上报整秒，小数媒体时长按同一规则比较。"""
+    return max(1, math.floor(duration + 0.5))
+
+
 def summarize_study_time(rows):
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise ValueError("平台学习时长列表格式错误")
@@ -45,7 +50,8 @@ def summarize_study_time(rows):
     recorded = [row["recorded_seconds"] for row in details if row["recorded_seconds"] is not None]
     videos = [row for row in details if row["video_seconds"] is not None and row["video_seconds"] > 0]
     known_videos = [row for row in videos if row["recorded_seconds"] is not None]
-    short_videos = [row for row in known_videos if row["completed"] and row["recorded_seconds"] < row["video_seconds"]]
+    short_videos = [row for row in known_videos if row["completed"]
+                    and row["recorded_seconds"] < media_target_seconds(row["video_seconds"])]
     video_seconds = sum(row["video_seconds"] for row in videos)
     video_recorded = sum(row["recorded_seconds"] for row in known_videos)
     return {

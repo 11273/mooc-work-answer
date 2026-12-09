@@ -5,18 +5,20 @@ from typing import List, Dict, Any
 
 from MoocMain.log import Logger
 from AIMoocMain.api import AIMoocApi
+from AIMoocMain.learning_clock import MediaStudySession, validate_target_seconds
 from AIMoocMain.study_time import format_seconds, summarize_study_time
-from base.resources import ASSESSMENT_TYPES, ResourceUnavailable, completed_resource_ids, resource_metadata, resource_total
+from base.resources import ASSESSMENT_TYPES, AUDIO_TYPES, VIDEO_TYPES, ResourceUnavailable, completed_resource_ids, resource_metadata, resource_total
 
 
 class AIMoocHandler:
-    def __init__(self, jump_content: str = "", token: str = None, username: str = None, password: str = None, dry_run: bool = False, client=None):
+    def __init__(self, jump_content: str = "", token: str = None, username: str = None, password: str = None, dry_run: bool = False, client=None, target_seconds: int = None):
         """初始化 API 客户端和日志"""
         # 跳过课程列表
         self.jump_list = []
         # 已完成的课程id列表
         self.study_record_list = set()
         self.dry_run = dry_run
+        self.target_seconds = validate_target_seconds(target_seconds)
         self.study_time_reports = []
         self.stats = {"courses": 0, "checked": 0, "updated": 0, "skipped": 0, "unavailable": 0, "errors": 0, "duration_report_errors": 0}
         if jump_content and "#" in jump_content:
@@ -31,7 +33,8 @@ class AIMoocHandler:
     def start_courses(self) -> bool:
         """获取并处理课程列表"""
         try:
-            self.logging.warning("ℹ️ 课件完成度与学习时长分开统计；进度保存成功不代表学习时长达标，时长以平台记录和课程要求为准。")
+            self.logging.info("⏱️ 视频/音频按实际时间计时，约每 5 秒上报并回读；已完成但时长不足的课件也会补差额。")
+            self.logging.warning("ℹ️ 学习时长和完成度以平台回读为准；Ctrl+C 停止后可重跑继续。")
             courses = self.client.my_course_list_all()
             total_courses = courses.get("total", 0)
             course_rows = courses.get("rows", [])
@@ -184,7 +187,7 @@ class AIMoocHandler:
     def handle_resource(self, node: Dict[str, Any], parent_id: str, indent: int = 0) -> None:
         """读取资源元数据；--check 仅检查，不写入学习记录。"""
         resource_name = node.get("name") or "未知资源"
-        file_type = node.get("fileType") or "未知类型"
+        file_type = (node.get("fileType") or "未知类型").lower()
         source_id = node.get("id")
         prefix = " " * ((indent + 1) * 4)
         if file_type in ASSESSMENT_TYPES:
@@ -192,17 +195,22 @@ class AIMoocHandler:
             self.logging.info(f"{prefix}⏭️ 跳过{file_type}: {resource_name}")
             return
         record = node.get("studentStudyRecord") or {}
-        if str(source_id) in self.study_record_list or str(record.get("speed")) in ("100", "100.0"):
+        completed = str(source_id) in self.study_record_list or str(record.get("speed")) in ("100", "100.0")
+        is_media = file_type in VIDEO_TYPES | AUDIO_TYPES
+        if completed and not is_media:
             self.stats["skipped"] += 1
             return
         try:
             if not source_id or not node.get("courseInfoId") or not node.get("courseId"):
                 raise ValueError("资源缺少课程或课件 ID")
-            metadata = resource_metadata(node.get("fileUrl"))
+            metadata = dict(resource_metadata(node.get("fileUrl")))
             if not metadata.get("duration") and node.get("videoTime"):
                 metadata["videoTime"] = node["videoTime"]
             total_num = resource_total(file_type, metadata, precise=True)
             self.stats["checked"] += 1
+            if is_media:
+                self.handle_media_resource(node, parent_id, total_num, completed, prefix)
+                return
             if self.dry_run:
                 self.logging.info(f"{prefix}🔎 {resource_name} ({file_type})，学习数 {total_num}")
                 return
@@ -223,3 +231,29 @@ class AIMoocHandler:
         except Exception as error:
             self.stats["errors"] += 1
             self.logging.error(f"{prefix}❌ {resource_name}: {error}")
+
+    def handle_media_resource(self, node, parent_id, duration, completed, prefix):
+        session = MediaStudySession(
+            self.client, node, parent_id, duration, self.logging,
+            target_seconds=self.target_seconds, completed=completed,
+        )
+        name = node.get("name") or "未知媒体"
+        self.logging.info(
+            f"{prefix}⏱️ {name} | 平台累计 {format_seconds(session.state.seconds)} | "
+            f"目标累计 {format_seconds(session.target)} | 预计还需实际计时 {format_seconds(session.remaining_seconds)}"
+        )
+        if self.dry_run:
+            self.logging.info(f"{prefix}🔎 只读检查，不计时、不上报")
+            return
+        if session.remaining_seconds <= 1e-6:
+            self.stats["skipped"] += 1
+            self.logging.info(f"{prefix}⏭️ 已满足本次目标")
+            return
+        result = session.run()
+        if session.report_count:
+            self.stats["updated"] += 1
+        progress = f"{result.speed:g}%" + ("" if result.completed else "（部分进度）")
+        self.logging.info(
+            f"{prefix}✅ {name}: 平台累计已确认 {format_seconds(result.seconds)} | "
+            f"进度 {progress} | 本次实际计时 {format_seconds(session.elapsed)}"
+        )
