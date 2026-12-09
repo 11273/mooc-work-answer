@@ -74,8 +74,9 @@ VERSION_OPTIONS = {
 
 # 功能选项
 WORK_MODE_OPTIONS = {
-    1: "学习管理（真实计时、补时与时长目标）",
-    2: "导出题目（作业/测验/考试，含正确答案）"
+    1: "学习管理（刷课/进度）",
+    2: "导出题目（作业/测验/考试，含正确答案）",
+    3: "学习时长管理（对齐时长/累计目标/额外加时，可选）",
 }
 
 # 导出范围选项（与接口 categoryId 一致：1作业 2考试 3测验）
@@ -183,7 +184,7 @@ def get_version_choice() -> int:
             logger.warning('❌ 请输入有效的数字')
 
 def get_work_mode_choice() -> int:
-    """获取功能模式：学习管理 / 导出题目"""
+    """默认保留原学习管理，时长管理是独立可选功能。"""
     print_section_header("功能选择")
 
     for key, value in WORK_MODE_OPTIONS.items():
@@ -603,19 +604,25 @@ def handle_mooc_or_classroom(version: int):
     )
 
 def handle_ai_mooc(version: int):
-    """学习管理：先明确范围和目标，查看计划后再真实计时。"""
+    """保留原有登录、跳过课程配置和学习进度处理流程。"""
     client = get_authenticated_client(AIMoocApi)
+    skip_keywords = get_skip_course_config()
     logger.info(f"┃🚀 启动{VERSION_OPTIONS[version]}版本┃")
-    if CHECK_ONLY:
-        skip_keywords = get_skip_course_config()
-        handler = AIMoocHandler(jump_content=skip_keywords, dry_run=True, client=client, target_seconds=None)
-        success = handler.success
-    else:
-        from AIMoocMain.study_cli import StudyTimeCLI
-        success = StudyTimeCLI(client, logger).run()
     log_user_config()
-    if not success:
+    handler = AIMoocHandler(jump_content=skip_keywords, dry_run=CHECK_ONLY, client=client)
+    if not handler.success:
         raise RuntimeError("MOOC 学习管理存在失败项，请检查上方错误")
+
+
+def handle_study_time(version: int):
+    """只有主动选择新增功能，才配置时长目标或补时任务。"""
+    if version != 0:
+        raise ValueError("学习时长管理目前仅支持「常规 MOOC / AI 优课」，请选择版本 0")
+    from AIMoocMain.study_cli import StudyTimeCLI
+
+    client = get_authenticated_client(AIMoocApi)
+    if not StudyTimeCLI(client, logger, dry_run=CHECK_ONLY).run():
+        raise RuntimeError("MOOC 学习时长管理存在失败项，请检查上方错误")
 
 def handle_export_questions(version: int):
     """导出题目（作业/测验/考试，含正确答案）"""
@@ -717,6 +724,8 @@ def main():
 
         if work_mode == 2:  # 导出题目
             handle_export_questions(version)
+        elif work_mode == 3:  # 主动选择时长管理
+            handle_study_time(version)
         elif version == 1:  # 资源库
             handle_resource_library(version)
         elif version == 0:

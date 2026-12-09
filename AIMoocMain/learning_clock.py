@@ -65,8 +65,10 @@ def read_study_state(client, node, total, *, completed=False, preserve_progress=
 
 class MediaStudySession:
     def __init__(self, client, node, parent_id, duration, logger, *, target_seconds=None, completed=False,
-                 advance_progress=True, finish_progress=None):
+                 advance_progress=True, finish_progress=None, align_duration=True):
         validate_target_seconds(target_seconds)
+        if not align_duration and target_seconds is not None:
+            raise ValueError("仅学习进度时不能同时设置累计时长目标")
         if isinstance(duration, bool) or not math.isfinite(duration) or duration <= 0:
             raise ValueError("媒体时长必须是正数")
         self.client = client
@@ -75,11 +77,12 @@ class MediaStudySession:
         self.duration = duration
         self.logger = logger
         self.custom_target = target_seconds is not None
+        self.align_duration = align_duration
         self.advance_progress = advance_progress
         self.finish_progress = (not self.custom_target) if finish_progress is None else finish_progress
         if not advance_progress and (not self.custom_target or self.finish_progress):
             raise ValueError("文档等课件需要指定时长目标，并保留原有阅读进度")
-        self.target = target_seconds if self.custom_target else media_target_seconds(duration)
+        self.target = (target_seconds if self.custom_target else media_target_seconds(duration)) if align_duration else 0
         self.completed_hint = completed
         self.state = self._read_state()
         if not self.advance_progress:
@@ -181,9 +184,11 @@ class MediaStudySession:
                     self._send(delta)
                 last_report = now
                 if now - last_log >= 30:
+                    goal = (f"目标 {format_seconds(self.target)}" if self.align_duration else
+                            f"播放位置 {self.state.position:g}/{self.duration:g}")
                     self.logger.info(
                         f"⏱️ {self.node.get('name') or '媒体'} | 平台累计 {format_seconds(self.state.seconds)} | "
-                        f"目标 {format_seconds(self.target)}"
+                        f"{goal}"
                     )
                     last_log = now
             if self.finish_progress and not self.state.completed:
@@ -197,7 +202,7 @@ class MediaStudySession:
             elif delta:
                 try:
                     self._send(delta)
-                    self.logger.info(f"计时已停止，平台累计已确认 {format_seconds(self.state.seconds)}；下次继续补差额。")
+                    self.logger.info(f"计时已停止，平台累计已确认 {format_seconds(self.state.seconds)}；下次可继续学习。")
                 except Exception as error:
                     self.logger.warning(f"计时已停止，末段保存未确认：{error}")
             raise

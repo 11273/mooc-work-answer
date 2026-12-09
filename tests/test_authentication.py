@@ -238,7 +238,7 @@ class InteractiveLoginTests(unittest.TestCase):
         self.assertEqual(client_class.call_count, 1)
 
     def test_learning_and_export_never_start_after_rejected_login(self):
-        for operation in (StartWork.handle_ai_mooc, StartWork.handle_export_questions, StartWork.handle_resource_library):
+        for operation in (StartWork.handle_ai_mooc, StartWork.handle_study_time, StartWork.handle_export_questions, StartWork.handle_resource_library):
             with self.subTest(operation=operation.__name__):
                 with patch.object(StartWork, "get_login_info", return_value=("", "", "stale")), \
                         patch.object(StartWork.sys.stdin, "isatty", return_value=False), \

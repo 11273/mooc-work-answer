@@ -348,6 +348,16 @@ class StudyCLIInputTests(unittest.TestCase):
         self.assertEqual(platform.posts, [])
         self.assertEqual(platform.clock.sleeps, [])
 
+    def test_check_mode_previews_without_offering_an_execution_action(self):
+        platform = PlanPlatform()
+        with tempfile.TemporaryDirectory() as folder:
+            answers = iter(["", "2", "3", "30秒", "1"])
+            cli = StudyTimeCLI(platform, Mock(), store=TaskStore(folder), input_fn=lambda _: next(answers), dry_run=True)
+            self.assertTrue(cli.run())
+            self.assertEqual(list(Path(folder).glob("*.json")), [])
+        self.assertEqual(platform.posts, [])
+        self.assertEqual(platform.clock.sleeps, [])
+
     def test_scope_and_extra_mode_are_separate_and_human_units_are_parsed(self):
         answers = iter(["2", "3", "2分钟", "2"])
         cli = StudyTimeCLI(PlanPlatform(), Mock(), input_fn=lambda _: next(answers))

@@ -26,11 +26,12 @@ def parse_selection(text, count):
 
 
 class StudyTimeCLI:
-    def __init__(self, client, logger, *, store=None, input_fn=None):
+    def __init__(self, client, logger, *, store=None, input_fn=None, dry_run=False):
         self.client = client
         self.logger = logger
         self.store = store if store is not None else TaskStore()
         self.input_fn = input_fn
+        self.dry_run = dry_run
 
     def ask(self, prompt):
         return (self.input_fn or input)(prompt).strip()
@@ -169,6 +170,9 @@ class StudyTimeCLI:
 
     def start_or_view(self, plan):
         self.preview(plan)
+        if self.dry_run:
+            self.logger.info("只读检查：仅预览计划，不计时、不写入。")
+            return True
         while True:
             action = self.choice("接下来做什么", {
                 "1": "开始执行（按真实时间运行）",

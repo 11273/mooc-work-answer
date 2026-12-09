@@ -266,9 +266,40 @@ class MediaStudySessionTests(unittest.TestCase):
         with patch("AIMoocMain.learning_clock.time", client.clock):
             return AIMoocHandler(client=client, **kwargs)
 
-    def test_handler_supplements_completed_video_and_reports_actual_server_result(self):
+    def test_default_handler_skips_completed_video_even_when_recorded_time_is_short(self):
         client = RecordingClient(FakeClock(), duration=12.44, seconds=5, actual=12, position=12, completed=True)
         handler = self.handler(client)
+        self.assertTrue(handler.success)
+        self.assertEqual(handler.stats["updated"], 0)
+        self.assertEqual(handler.stats["skipped"], 1)
+        self.assertEqual(handler.study_time_reports[0]["recorded_seconds"], 5)
+        self.assertEqual(handler.study_time_reports[0]["completed_short_videos"], 1)
+        client.study_record.assert_not_called()
+        client.get_cell_study_info.assert_not_called()
+        self.assertEqual(client.clock.sleeps, [])
+
+    def test_default_handler_stops_at_progress_completion_without_filling_historical_time(self):
+        client = RecordingClient(FakeClock(), duration=12.44, seconds=1, actual=11, position=11)
+        handler = self.handler(client)
+        self.assertTrue(handler.success)
+        self.assertEqual([p["delta"] for p in client.sent], [1])
+        self.assertAlmostEqual(client.clock.now-client.clock.started, 1.44)
+        self.assertEqual(client.record["studyDuration"], 2)
+        self.assertEqual(client.record["speed"], 100)
+        self.assertEqual(handler.study_time_reports[0]["completed_short_videos"], 1)
+
+    def test_default_handler_also_skips_when_single_record_is_already_complete(self):
+        client = RecordingClient(FakeClock(), seconds=5, actual=24, position=24, completed=True)
+        with patch("AIMoocMain.main.completed_resource_ids", return_value=set()):
+            handler = self.handler(client)
+        self.assertTrue(handler.success)
+        self.assertEqual(handler.stats["skipped"], 1)
+        client.study_record.assert_not_called()
+        self.assertEqual(client.clock.sleeps, [])
+
+    def test_handler_explicit_target_still_supplements_completed_video(self):
+        client = RecordingClient(FakeClock(), duration=12.44, seconds=5, actual=12, position=12, completed=True)
+        handler = self.handler(client, target_seconds=12)
         self.assertTrue(handler.success)
         self.assertEqual(handler.stats["updated"], 1)
         self.assertEqual(handler.study_time_reports[0]["recorded_seconds"], 12)
@@ -302,13 +333,48 @@ class StudyTimeChoiceTests(unittest.TestCase):
             StartWork.handle_ai_mooc(0)
         choice.assert_not_called()
         self.assertTrue(handler.call_args.kwargs["dry_run"])
-        self.assertIsNone(handler.call_args.kwargs["target_seconds"])
+        self.assertIsNone(handler.call_args.kwargs.get("target_seconds"))
 
-    def test_cli_uses_the_plan_flow_after_authentication(self):
+    def test_default_learning_retains_skip_configuration_and_original_handler(self):
         with patch.object(StartWork, "CHECK_ONLY", False), \
-                patch.object(StartWork, "get_authenticated_client"), \
-                patch.object(StartWork, "get_skip_course_config") as skip, \
+                patch.object(StartWork, "get_authenticated_client") as auth, \
+                patch.object(StartWork, "get_skip_course_config", return_value="#跳过课程") as skip, \
+                patch.object(StartWork, "AIMoocHandler") as handler, \
                 patch("AIMoocMain.study_cli.StudyTimeCLI") as workflow:
             StartWork.handle_ai_mooc(0)
+        skip.assert_called_once()
+        handler.assert_called_once_with(jump_content="#跳过课程", dry_run=False, client=auth.return_value)
+        workflow.assert_not_called()
+
+    def test_timing_flow_requires_the_separate_optional_entry(self):
+        with patch.object(StartWork, "CHECK_ONLY", False), \
+                patch.object(StartWork, "get_authenticated_client") as auth, \
+                patch.object(StartWork, "get_skip_course_config") as skip, \
+                patch.object(StartWork, "AIMoocHandler") as handler, \
+                patch("AIMoocMain.study_cli.StudyTimeCLI") as workflow:
+            StartWork.handle_study_time(0)
+        workflow.assert_called_once_with(auth.return_value, StartWork.logger, dry_run=False)
         workflow.return_value.run.assert_called_once()
         skip.assert_not_called()
+        handler.assert_not_called()
+
+    def test_empty_function_choice_still_selects_original_learning(self):
+        with patch("builtins.input", return_value=""), patch.object(StartWork, "sleep"):
+            self.assertEqual(StartWork.get_work_mode_choice(), 1)
+
+    def test_main_dispatches_choice_three_to_timing_instead_of_normal_learning(self):
+        with patch.object(StartWork, "print_startup_info"), patch.object(StartWork.time, "sleep"), \
+                patch.object(StartWork, "get_work_mode_choice", return_value=3), \
+                patch.object(StartWork, "get_version_choice", return_value=0), \
+                patch.object(StartWork, "handle_study_time") as timing, \
+                patch.object(StartWork, "handle_ai_mooc") as normal, \
+                patch.object(StartWork, "print_exit_message"):
+            self.assertEqual(StartWork.main(), 0)
+        timing.assert_called_once_with(0)
+        normal.assert_not_called()
+
+    def test_optional_timing_rejects_resource_library_before_login(self):
+        with patch.object(StartWork, "get_authenticated_client") as auth:
+            with self.assertRaisesRegex(ValueError, "仅支持"):
+                StartWork.handle_study_time(1)
+        auth.assert_not_called()
