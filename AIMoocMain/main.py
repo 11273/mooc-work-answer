@@ -1,3 +1,4 @@
+import math
 import random
 import time
 from typing import List, Dict, Any
@@ -5,7 +6,7 @@ from typing import List, Dict, Any
 from MoocMain.log import Logger
 from AIMoocMain.api import AIMoocApi
 from AIMoocMain.learning_clock import MediaStudySession, validate_target_seconds
-from AIMoocMain.study_time import format_seconds, media_target_seconds, summarize_study_time
+from AIMoocMain.study_time import format_seconds, summarize_study_time
 from base.resources import ASSESSMENT_TYPES, AUDIO_TYPES, VIDEO_TYPES, ResourceUnavailable, completed_resource_ids, resource_metadata, resource_total
 
 
@@ -32,7 +33,7 @@ class AIMoocHandler:
     def start_courses(self) -> bool:
         """获取并处理课程列表"""
         try:
-            self.logging.info("⏱️ 未完成视频/音频按实际时间学习，约每 5 秒上报并回读；已完成课件按原流程跳过。")
+            self.logging.info("⏱️ 视频/音频按实际时间计时，约每 5 秒上报并回读；已完成但时长不足的课件也会补差额。")
             self.logging.warning("ℹ️ 学习时长和完成度以平台回读为准；Ctrl+C 停止后可重跑继续。")
             courses = self.client.my_course_list_all()
             total_courses = courses.get("total", 0)
@@ -196,7 +197,7 @@ class AIMoocHandler:
         record = node.get("studentStudyRecord") or {}
         completed = str(source_id) in self.study_record_list or str(record.get("speed")) in ("100", "100.0")
         is_media = file_type in VIDEO_TYPES | AUDIO_TYPES
-        if completed and (not is_media or self.target_seconds is None and not self.dry_run):
+        if completed and not is_media:
             self.stats["skipped"] += 1
             return
         try:
@@ -213,13 +214,11 @@ class AIMoocHandler:
             if self.dry_run:
                 self.logging.info(f"{prefix}🔎 {resource_name} ({file_type})，学习数 {total_num}")
                 return
-            started = time.monotonic()
             time.sleep(round(random.uniform(0.5, 1.5), 2))
-            elapsed_seconds = media_target_seconds(time.monotonic() - started)
             response = self.client.study_record(
                 # 官网使用 getCellList 对应的顶层章节 ID，叶子 parentId 可能是节。
                 node["courseId"], node["courseInfoId"], parent_id,
-                elapsed_seconds, source_id, total_num, total_num, total_num,
+                math.ceil(total_num), source_id, total_num, total_num, total_num,
             )
             if not isinstance(response, dict) or response.get("code") not in (200, "200"):
                 raise RuntimeError(response.get("msg", "保存学习记录失败") if isinstance(response, dict) else "保存学习记录失败")
@@ -237,17 +236,11 @@ class AIMoocHandler:
         session = MediaStudySession(
             self.client, node, parent_id, duration, self.logging,
             target_seconds=self.target_seconds, completed=completed,
-            align_duration=self.dry_run or self.target_seconds is not None,
         )
         name = node.get("name") or "未知媒体"
-        if session.state.completed and self.target_seconds is None and not self.dry_run:
-            self.stats["skipped"] += 1
-            self.logging.info(f"{prefix}⏭️ {name}: 已完成，跳过；补时请另选学习时长管理。")
-            return
-        goal = f"目标累计 {format_seconds(session.target)}" if self.dry_run or self.target_seconds is not None else "学习至进度完成"
         self.logging.info(
             f"{prefix}⏱️ {name} | 平台累计 {format_seconds(session.state.seconds)} | "
-            f"{goal} | 预计还需实际计时 {format_seconds(session.remaining_seconds)}"
+            f"目标累计 {format_seconds(session.target)} | 预计还需实际计时 {format_seconds(session.remaining_seconds)}"
         )
         if self.dry_run:
             self.logging.info(f"{prefix}🔎 只读检查，不计时、不上报")

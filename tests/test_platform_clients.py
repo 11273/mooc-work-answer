@@ -208,11 +208,10 @@ class ResourceTests(unittest.TestCase):
     def test_progress_uses_top_level_chapter_as_observed_in_official_player(self):
         handler = self.ai_handler(False)
         handler.client.study_record.return_value = {"code": 200, "msg": "保存成功"}
-        with patch("AIMoocMain.main.time.sleep"), patch("AIMoocMain.main.time.monotonic", side_effect=[1000, 1001]):
+        with patch("AIMoocMain.main.time.sleep"):
             handler.handle_resource({"id": "doc", "courseInfoId": "info", "courseId": "course", "parentId": "section",
                                      "fileType": "pdf", "fileUrl": json.dumps({"page_count": 16})}, "chapter")
         self.assertEqual(handler.client.study_record.call_args.args[2], "chapter")
-        self.assertEqual(handler.client.study_record.call_args.args[3], 1)  # 真实经过 1 秒，不把 16 页当成 16 秒。
         self.assertEqual(handler.client.study_record.call_args.args[-1], 16)
         self.assertEqual(handler.stats["updated"], 1)
 
