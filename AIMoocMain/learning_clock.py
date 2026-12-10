@@ -65,7 +65,7 @@ def read_study_state(client, node, total, *, completed=False, preserve_progress=
 
 class MediaStudySession:
     def __init__(self, client, node, parent_id, duration, logger, *, target_seconds=None, completed=False,
-                 advance_progress=True, finish_progress=None):
+                 advance_progress=True, finish_progress=None, log_prefix="", show_name=True, show_added_time=False):
         validate_target_seconds(target_seconds)
         if isinstance(duration, bool) or not math.isfinite(duration) or duration <= 0:
             raise ValueError("媒体时长必须是正数")
@@ -74,6 +74,9 @@ class MediaStudySession:
         self.parent_id = parent_id
         self.duration = duration
         self.logger = logger
+        self.log_prefix = log_prefix
+        self.show_name = show_name
+        self.show_added_time = show_added_time
         self.custom_target = target_seconds is not None
         self.advance_progress = advance_progress
         self.finish_progress = (not self.custom_target) if finish_progress is None else finish_progress
@@ -96,6 +99,22 @@ class MediaStudySession:
     def remaining_seconds(self):
         play_remaining = 0 if self.state.completed else self._play_seconds - self.elapsed
         return max(0, self.target - self.state.seconds, play_remaining)
+
+    @property
+    def added_seconds(self):
+        return max(0, self.state.seconds - self.initial.seconds)
+
+    def progress_message(self):
+        """开始与心跳日志共用缩进和时间格式。"""
+        name = f"{self.node.get('name') or '媒体'} | " if self.show_name else ""
+        if self.show_added_time:
+            goal = max(0, self.target - self.initial.seconds)
+            return (f"{self.log_prefix}⏱️ {name}"
+                    f"已加 {format_seconds(self.added_seconds, compact=True)} / {format_seconds(goal, compact=True)} | "
+                    f"剩余 {format_seconds(self.remaining_seconds, compact=True)}")
+        return (f"{self.log_prefix}⏱️ {name}"
+                f"已学 {format_seconds(self.state.seconds, compact=True)} / {format_seconds(self.target, compact=True)} | "
+                f"剩余 {format_seconds(self.remaining_seconds, compact=True)}")
 
     def _read_state(self):
         return read_study_state(self.client, self.node, self.duration, completed=self.completed_hint,
@@ -181,10 +200,7 @@ class MediaStudySession:
                     self._send(delta)
                 last_report = now
                 if now - last_log >= 30:
-                    self.logger.info(
-                        f"⏱️ {self.node.get('name') or '媒体'} | 平台累计 {format_seconds(self.state.seconds)} | "
-                        f"目标 {format_seconds(self.target)}"
-                    )
+                    self.logger.info(self.progress_message())
                     last_log = now
             if self.finish_progress and not self.state.completed:
                 raise RuntimeError("平台时长已回读，但尚未确认完成度 100%，请核对官网记录")
@@ -193,11 +209,11 @@ class MediaStudySession:
             self.elapsed = time.monotonic() - started
             delta = self._delta()
             if self._pending:
-                self.logger.warning("计时已停止；最后一次上报结果未确认，重跑将先读取平台记录。")
+                self.logger.warning(f"{self.log_prefix}计时已停止；最后一次上报结果未确认，重跑将先读取平台记录。")
             elif delta:
                 try:
                     self._send(delta)
-                    self.logger.info(f"计时已停止，平台累计已确认 {format_seconds(self.state.seconds)}；下次继续补差额。")
+                    self.logger.info(f"{self.log_prefix}计时已停止 | 已学 {format_seconds(self.state.seconds, compact=True)}")
                 except Exception as error:
-                    self.logger.warning(f"计时已停止，末段保存未确认：{error}")
+                    self.logger.warning(f"{self.log_prefix}计时已停止，末段保存未确认：{error}")
             raise

@@ -174,7 +174,7 @@ class StudyTimeFlowTests(unittest.TestCase):
         self.assertIn("712 秒", output)
         self.assertIn("0.70%", output)
         self.assertIn("学习时长少于视频时长", output)
-        self.assertIn("707 秒", output)
+        self.assertIn("剩余 00:11:47", output)
         client.get_cell_study_info.assert_called_once_with("info", "course", "video")
 
     def test_read_only_check_shows_times_and_never_saves_progress(self):

@@ -76,7 +76,7 @@ VERSION_OPTIONS = {
 WORK_MODE_OPTIONS = {
     1: "学习管理（刷课/进度）",
     2: "导出题目（作业/测验/考试，含正确答案）",
-    3: "学习时长管理（对齐时长/累计目标/额外加时，可选）",
+    3: "额外加时（按秒增加学习时长）",
 }
 
 # 导出范围选项（与接口 categoryId 一致：1作业 2考试 3测验）
@@ -202,6 +202,21 @@ def get_work_mode_choice() -> int:
             logger.warning(f'❌ 请输入 1-{len(WORK_MODE_OPTIONS)} 之间的数字')
         except ValueError:
             logger.warning('❌ 请输入有效的数字')
+
+
+def get_learning_mode_choice() -> str:
+    """正常模式默认按视频长度计时，快速模式只快速完成进度。"""
+    print_subsection_header("学习模式")
+    logger.info("  1. 正常模式（默认，按视频时长学习）")
+    logger.info("  2. 快速模式（快速完成课件进度）")
+    while True:
+        choice = input("* 请选择模式 [1-2]（默认 1）: ").strip() or "1"
+        if choice in ("1", "2"):
+            mode = "normal" if choice == "1" else "fast"
+            record_config("学习模式", "正常模式" if mode == "normal" else "快速模式")
+            return mode
+        logger.warning("请输入 1 或 2。")
+
 
 def get_export_category_choice() -> int:
     """获取题目导出范围"""
@@ -607,22 +622,23 @@ def handle_ai_mooc(version: int):
     """保留原有登录、跳过课程配置和学习进度处理流程。"""
     client = get_authenticated_client(AIMoocApi)
     skip_keywords = get_skip_course_config()
+    learning_mode = "normal" if CHECK_ONLY else get_learning_mode_choice()
     logger.info(f"┃🚀 启动{VERSION_OPTIONS[version]}版本┃")
     log_user_config()
-    handler = AIMoocHandler(jump_content=skip_keywords, dry_run=CHECK_ONLY, client=client)
+    handler = AIMoocHandler(jump_content=skip_keywords, dry_run=CHECK_ONLY, client=client, learning_mode=learning_mode)
     if not handler.success:
         raise RuntimeError("MOOC 学习管理存在失败项，请检查上方错误")
 
 
 def handle_study_time(version: int):
-    """只有主动选择新增功能，才配置时长目标或补时任务。"""
+    """按输入的时长额外增加，未学习课件从零开始计时。"""
     if version != 0:
-        raise ValueError("学习时长管理目前仅支持「常规 MOOC / AI 优课」，请选择版本 0")
+        raise ValueError("额外加时目前仅支持「常规 MOOC / AI 优课」，请选择版本 0")
     from AIMoocMain.study_cli import StudyTimeCLI
 
     client = get_authenticated_client(AIMoocApi)
     if not StudyTimeCLI(client, logger, dry_run=CHECK_ONLY).run():
-        raise RuntimeError("MOOC 学习时长管理存在失败项，请检查上方错误")
+        raise RuntimeError("MOOC 额外加时存在失败项，请检查上方错误")
 
 def handle_export_questions(version: int):
     """导出题目（作业/测验/考试，含正确答案）"""

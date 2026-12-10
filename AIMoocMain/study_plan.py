@@ -377,7 +377,8 @@ def _execute_plan(client, plan, logger, store):
         store.save(plan)  # 先保存绝对目标；写入失败时不能开始加时。
     try:
         for group in plan.courses:
-            logger.info(f"开始时长任务：{group.course.get('courseName')}")
+            logger.info(f"\n📚 {group.course.get('courseName')}")
+            current_chapter = None
             pending = list(group.resources)
             while pending:
                 if plan.options.scope == "course":
@@ -394,9 +395,18 @@ def _execute_plan(client, plan, logger, store):
                 pending.remove(resource)
                 if resource.remaining <= 1e-6:
                     continue
+                if resource.chapter and resource.chapter != current_chapter:
+                    logger.info(f"    - {resource.chapter}")
+                current_chapter = resource.chapter
+                resource_prefix = "        " if resource.chapter else "    "
+                progress_prefix = resource_prefix + "    "
+                logger.info(f"{resource_prefix}- {resource.node['name']}")
                 session = MediaStudySession(client, resource.node, resource.parent_id, resource.total, logger,
                                             target_seconds=resource.target, completed=resource.completed,
-                                            advance_progress=resource.media, finish_progress=resource.finish_progress)
+                                            advance_progress=resource.media, finish_progress=resource.finish_progress,
+                                            log_prefix=progress_prefix, show_name=False,
+                                            show_added_time=plan.options.mode == "extra")
+                logger.info(session.progress_message())
                 try:
                     session.run()
                 finally:
@@ -406,16 +416,19 @@ def _execute_plan(client, plan, logger, store):
                     resource.fresh = False
                     if store:
                         store.save(plan)
-                logger.info(f"{resource.node['name']} | 平台累计 {format_seconds(resource.seconds)} | 进度 {session.state.speed:g}%")
+                if plan.options.mode == "extra":
+                    logger.info(f"{progress_prefix}✅ 加时完成（+{session.added_seconds:g} 秒） | 累计 {format_seconds(resource.seconds, compact=True)}")
+                else:
+                    logger.info(f"{progress_prefix}✅ 已学 {format_seconds(resource.seconds, compact=True)} | 进度 {session.state.speed:g}%")
             # 使用课程接口重新核对，不能拿客户端上报合计替代平台累计值。
             refresh_plan(client, replace(plan, courses=[group]))
             if plan.options.scope == "course":
                 actual = sum(r.seconds for r in group.resources)
                 if actual + 1e-6 < group.target:
-                    raise RuntimeError("课程累计时长未达到目标，任务保留以便继续")
-                logger.info(f"课程累计已确认：{format_seconds(actual)}；目标 {format_seconds(group.target)}")
+                    raise RuntimeError("课程加时未完成，请核对平台记录")
+                logger.info(f"✅ {group.course.get('courseName')} | 已学 {format_seconds(actual, compact=True)}")
             elif any(r.remaining > 1e-6 for r in group.resources):
-                raise RuntimeError("部分课件未达到目标，任务保留以便继续")
+                raise RuntimeError("部分课件加时未完成，请核对平台记录")
         plan.status = "complete"
         if store:
             store.save(plan)

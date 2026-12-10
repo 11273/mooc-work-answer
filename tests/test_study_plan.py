@@ -338,71 +338,120 @@ class StudyCLIInputTests(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 parse_selection(text, 4)
 
-    def test_only_view_preview_does_not_wait_post_or_save_task(self):
+    def test_check_mode_does_not_wait_post_or_save(self):
         platform = PlanPlatform()
-        with tempfile.TemporaryDirectory() as folder:
-            answers = iter(["", "2", "2", "30秒", "1", "2"])
-            cli = StudyTimeCLI(platform, Mock(), store=TaskStore(folder), input_fn=lambda _: next(answers))
+        answers = iter(["", "", "30"])
+        cli = StudyTimeCLI(platform, Mock(), input_fn=lambda _: next(answers), dry_run=True)
+        with patch("AIMoocMain.study_plan.TaskStore") as store:
             self.assertTrue(cli.run())
-            self.assertEqual(list(Path(folder).glob("*.json")), [])
+        store.assert_not_called()
         self.assertEqual(platform.posts, [])
         self.assertEqual(platform.clock.sleeps, [])
 
-    def test_check_mode_previews_without_offering_an_execution_action(self):
-        platform = PlanPlatform()
-        with tempfile.TemporaryDirectory() as folder:
-            answers = iter(["", "2", "3", "30秒", "1"])
-            cli = StudyTimeCLI(platform, Mock(), store=TaskStore(folder), input_fn=lambda _: next(answers), dry_run=True)
-            self.assertTrue(cli.run())
-            self.assertEqual(list(Path(folder).glob("*.json")), [])
-        self.assertEqual(platform.posts, [])
-        self.assertEqual(platform.clock.sleeps, [])
-
-    def test_scope_and_extra_mode_are_separate_and_human_units_are_parsed(self):
-        answers = iter(["2", "3", "2分钟", "2"])
+    def test_cli_accepts_only_positive_integer_seconds(self):
+        answers = iter(["", "0", "-1", "1.5", "600秒", "10分钟", "1h", "00:10:00", "６００", "600"])
         cli = StudyTimeCLI(PlanPlatform(), Mock(), input_fn=lambda _: next(answers))
-        options = cli.options()
-        self.assertEqual((options.scope, options.mode, options.seconds, options.metric), ("course", "extra", 120, "all"))
+        self.assertEqual(cli.ask_seconds(), 600)
+        self.assertIsNone(next(answers, None))
 
-    def test_show_all_details_then_exit_remains_read_only(self):
+    def test_course_addition_starts_after_three_answers_without_confirmation(self):
+        for existing in (0, 7):
+            with self.subTest(existing=existing):
+                platform = PlanPlatform()
+                if existing:
+                    platform.add("a", 10, seconds=existing, actual=existing, position=existing)
+                answers = iter(["", "", "5"])
+                cli = StudyTimeCLI(platform, Mock(), input_fn=lambda _: next(answers))
+                with patch("AIMoocMain.learning_clock.time", platform.clock):
+                    self.assertTrue(cli.run())
+                total = sum((row or {}).get("studyDuration", 0) for row in platform.records.values())
+                self.assertEqual(total, existing + 5)
+                self.assertEqual(sum(p["delta"] for p in platform.posts), 5)
+                self.assertEqual(platform.clock.now-platform.clock.started, 5)
+
+    def test_resources_are_selected_before_entering_time_then_start_directly(self):
+        for existing in (0, 7):
+            with self.subTest(existing=existing):
+                platform = PlanPlatform()
+                if existing:
+                    platform.add("a", 10, seconds=existing, actual=existing, position=existing)
+                answers = iter(["", "2", "", "1", "5"])
+                prompts = []
+                def answer(prompt):
+                    prompts.append(prompt)
+                    return next(answers)
+                cli = StudyTimeCLI(platform, Mock(), input_fn=answer)
+                with patch("AIMoocMain.learning_clock.time", platform.clock):
+                    self.assertTrue(cli.run())
+                self.assertIn("加时秒数", prompts[-1])
+                self.assertEqual(platform.records["a"]["studyDuration"], existing + 5)
+                self.assertIsNone(platform.records["b"])
+                self.assertEqual(sum(p["delta"] for p in platform.posts), 5)
+                if not existing:
+                    self.assertEqual(platform.records["a"]["speed"], 50)
+
+    def test_extra_time_completion_does_not_claim_video_progress_is_complete(self):
+        platform = PlanPlatform()
+        platform.add("a", 416, seconds=336, actual=336, position=336)
+        answers = iter(["", "2", "", "1", "20"])
+        logger = logging.getLogger("extra-completion-test")
+        cli = StudyTimeCLI(platform, logger, input_fn=lambda _: next(answers))
+        with self.assertLogs(logger, level=logging.INFO) as captured, \
+                patch("AIMoocMain.learning_clock.time", platform.clock):
+            self.assertTrue(cli.run())
+        self.assertEqual(platform.records["a"]["studyDuration"], 356)
+        self.assertEqual(platform.records["a"]["speed"], 85)
+        output = "\n".join(record.getMessage() for record in captured.records)
+        self.assertIn("已加 00:00:00 / 00:00:20", output)
+        self.assertIn("加时完成（+20 秒） | 累计 00:05:56", output)
+        self.assertNotIn("进度 85%", output)
+
+    def test_saved_tasks_are_neither_opened_nor_modified(self):
         platform = PlanPlatform()
         with tempfile.TemporaryDirectory() as folder:
-            logger = Mock()
-            plan = build_plan(platform.user_id, load_catalog(platform, [platform.course], logger),
-                              StudyOptions("course", "extra", 5))
-            answers = iter(["4", "2"])
-            cli = StudyTimeCLI(platform, logger, store=TaskStore(folder), input_fn=lambda _: next(answers))
-            self.assertTrue(cli.start_or_view(plan))
-            self.assertEqual(list(Path(folder).glob("*.json")), [])
-        self.assertEqual(platform.posts, [])
-        self.assertEqual(platform.clock.sleeps, [])
-
-    def test_can_choose_an_older_unfinished_task_without_creating_new_extra_budget(self):
-        platform = PlanPlatform()
-        logger = Mock()
-        with tempfile.TemporaryDirectory() as folder:
-            store = TaskStore(folder)
-            catalog = load_catalog(platform, [platform.course], logger)
-            for seconds in (3, 5):
-                store.save(build_plan(platform.user_id, catalog, StudyOptions("course", "extra", seconds)))
-            expected = store.pending(account_key(platform.user_id))[1].id
-            cli = StudyTimeCLI(platform, logger, store=store, input_fn=lambda _: "2")
-            with patch.object(cli, "start_or_view", return_value=True) as preview:
+            old_store = TaskStore(folder)
+            old_plan = build_plan(platform.user_id, load_catalog(platform, [platform.course], Mock()),
+                                  StudyOptions("course", "extra", 100))
+            path = old_store.save(old_plan)
+            original = path.read_bytes()
+            answers = iter(["", "", "2"])
+            cli = StudyTimeCLI(platform, Mock(), input_fn=lambda _: next(answers))
+            with patch("AIMoocMain.study_plan.TaskStore") as store, \
+                    patch("AIMoocMain.learning_clock.time", platform.clock):
                 self.assertTrue(cli.run())
-            self.assertEqual(preview.call_args.args[0].id, expected)
-        self.assertEqual(platform.posts, [])
+            store.assert_not_called()
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(len(list(Path(folder).iterdir())), 1)
+        self.assertEqual(sum(p["delta"] for p in platform.posts), 2)
 
-    def test_extra_baseline_is_refreshed_after_user_finishes_configuration(self):
+    def test_new_run_after_interruption_adds_the_new_input_instead_of_resuming(self):
+        platform = PlanPlatform(clock=FakeClock(interrupt_at=2.2))
+        answers = iter(["", "", "5"])
+        cli = StudyTimeCLI(platform, Mock(), input_fn=lambda _: next(answers))
+        with patch("AIMoocMain.learning_clock.time", platform.clock):
+            with self.assertRaises(KeyboardInterrupt):
+                cli.run()
+        existing = sum((row or {}).get("studyDuration", 0) for row in platform.records.values())
+        self.assertGreater(existing, 0)
+        self.assertLess(existing, 5)
+        answers = iter(["", "", "5"])
+        cli = StudyTimeCLI(platform, Mock(), input_fn=lambda _: next(answers))
+        with patch("AIMoocMain.learning_clock.time", platform.clock):
+            self.assertTrue(cli.run())
+        total = sum((row or {}).get("studyDuration", 0) for row in platform.records.values())
+        self.assertEqual(total, existing + 5)
+
+    def test_extra_baseline_is_read_after_user_finishes_configuration(self):
         platform = PlanPlatform()
-        answers = iter(["", "2", "3", "5秒", "1"])
+        answers = iter(["", "", "5"])
         def answer(_):
             value = next(answers)
-            if value == "5秒":
+            if value == "5":
                 platform.add("a", 10, seconds=7, actual=7, position=7)
             return value
-        with tempfile.TemporaryDirectory() as folder:
-            cli = StudyTimeCLI(platform, Mock(), store=TaskStore(folder), input_fn=answer)
-            with patch.object(cli, "start_or_view", return_value=True) as preview:
-                self.assertTrue(cli.run())
-            self.assertEqual(preview.call_args.args[0].courses[0].target, 12)
+        cli = StudyTimeCLI(platform, Mock(), input_fn=answer)
+        with patch("AIMoocMain.study_cli.run_plan", return_value=True) as execute:
+            self.assertTrue(cli.run())
+        self.assertEqual(execute.call_args.args[1].courses[0].target, 12)
+        self.assertEqual(len(execute.call_args.args), 3)
         self.assertEqual(platform.posts, [])

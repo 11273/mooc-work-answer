@@ -21,13 +21,16 @@ def _completed(speed):
         return False
 
 
-def format_seconds(value):
+def format_seconds(value, *, compact=False):
     if value is None:
         return "未知"
     hours, remainder = divmod(int(value), 3600)
     minutes, seconds = divmod(remainder, 60)
+    clock = f"{hours:02}:{minutes:02}:{seconds:02}"
+    if compact:
+        return clock
     label = f"{value:.3f}".rstrip("0").rstrip(".")
-    return f"{hours:02}:{minutes:02}:{seconds:02}（{label} 秒）"
+    return f"{clock}（{label} 秒）"
 
 
 def media_target_seconds(duration):

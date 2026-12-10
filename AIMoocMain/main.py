@@ -6,12 +6,12 @@ from typing import List, Dict, Any
 from MoocMain.log import Logger
 from AIMoocMain.api import AIMoocApi
 from AIMoocMain.learning_clock import MediaStudySession, validate_target_seconds
-from AIMoocMain.study_time import format_seconds, summarize_study_time
+from AIMoocMain.study_time import format_seconds, media_target_seconds, summarize_study_time
 from base.resources import ASSESSMENT_TYPES, AUDIO_TYPES, VIDEO_TYPES, ResourceUnavailable, completed_resource_ids, resource_metadata, resource_total
 
 
 class AIMoocHandler:
-    def __init__(self, jump_content: str = "", token: str = None, username: str = None, password: str = None, dry_run: bool = False, client=None, target_seconds: int = None):
+    def __init__(self, jump_content: str = "", token: str = None, username: str = None, password: str = None, dry_run: bool = False, client=None, target_seconds: int = None, learning_mode: str = "normal"):
         """初始化 API 客户端和日志"""
         # 跳过课程列表
         self.jump_list = []
@@ -19,6 +19,11 @@ class AIMoocHandler:
         self.study_record_list = set()
         self.dry_run = dry_run
         self.target_seconds = validate_target_seconds(target_seconds)
+        if learning_mode not in ("normal", "fast"):
+            raise ValueError("学习模式必须为 normal 或 fast")
+        if learning_mode == "fast" and target_seconds is not None:
+            raise ValueError("快速模式只处理进度；额外增加时长请使用“额外加时”")
+        self.learning_mode = learning_mode
         self.study_time_reports = []
         self.stats = {"courses": 0, "checked": 0, "updated": 0, "skipped": 0, "unavailable": 0, "errors": 0, "duration_report_errors": 0}
         if jump_content and "#" in jump_content:
@@ -33,7 +38,10 @@ class AIMoocHandler:
     def start_courses(self) -> bool:
         """获取并处理课程列表"""
         try:
-            self.logging.info("⏱️ 视频/音频按实际时间计时，约每 5 秒上报并回读；已完成但时长不足的课件也会补差额。")
+            if self.learning_mode == "normal":
+                self.logging.info("⏱️ 正常模式：按视频/音频时长学习，约每 5 秒上报；已有时长计入，缺多少补多少。")
+            else:
+                self.logging.info("⚡ 快速模式：快速完成课件进度，视频/音频仅记录实际运行时长。")
             self.logging.warning("ℹ️ 学习时长和完成度以平台回读为准；Ctrl+C 停止后可重跑继续。")
             courses = self.client.my_course_list_all()
             total_courses = courses.get("total", 0)
@@ -197,7 +205,7 @@ class AIMoocHandler:
         record = node.get("studentStudyRecord") or {}
         completed = str(source_id) in self.study_record_list or str(record.get("speed")) in ("100", "100.0")
         is_media = file_type in VIDEO_TYPES | AUDIO_TYPES
-        if completed and not is_media:
+        if completed and (not is_media or self.learning_mode == "fast"):
             self.stats["skipped"] += 1
             return
         try:
@@ -208,17 +216,19 @@ class AIMoocHandler:
                 metadata["videoTime"] = node["videoTime"]
             total_num = resource_total(file_type, metadata, precise=True)
             self.stats["checked"] += 1
-            if is_media:
+            if is_media and self.learning_mode == "normal":
                 self.handle_media_resource(node, parent_id, total_num, completed, prefix)
                 return
             if self.dry_run:
                 self.logging.info(f"{prefix}🔎 {resource_name} ({file_type})，学习数 {total_num}")
                 return
+            started = time.monotonic()
             time.sleep(round(random.uniform(0.5, 1.5), 2))
+            study_seconds = media_target_seconds(time.monotonic() - started) if is_media else math.ceil(total_num)
             response = self.client.study_record(
                 # 官网使用 getCellList 对应的顶层章节 ID，叶子 parentId 可能是节。
                 node["courseId"], node["courseInfoId"], parent_id,
-                math.ceil(total_num), source_id, total_num, total_num, total_num,
+                study_seconds, source_id, total_num, total_num, total_num,
             )
             if not isinstance(response, dict) or response.get("code") not in (200, "200"):
                 raise RuntimeError(response.get("msg", "保存学习记录失败") if isinstance(response, dict) else "保存学习记录失败")
@@ -236,12 +246,9 @@ class AIMoocHandler:
         session = MediaStudySession(
             self.client, node, parent_id, duration, self.logging,
             target_seconds=self.target_seconds, completed=completed,
+            log_prefix=prefix, show_name=False,
         )
-        name = node.get("name") or "未知媒体"
-        self.logging.info(
-            f"{prefix}⏱️ {name} | 平台累计 {format_seconds(session.state.seconds)} | "
-            f"目标累计 {format_seconds(session.target)} | 预计还需实际计时 {format_seconds(session.remaining_seconds)}"
-        )
+        self.logging.info(session.progress_message())
         if self.dry_run:
             self.logging.info(f"{prefix}🔎 只读检查，不计时、不上报")
             return
@@ -254,6 +261,6 @@ class AIMoocHandler:
             self.stats["updated"] += 1
         progress = f"{result.speed:g}%" + ("" if result.completed else "（部分进度）")
         self.logging.info(
-            f"{prefix}✅ {name}: 平台累计已确认 {format_seconds(result.seconds)} | "
-            f"进度 {progress} | 本次实际计时 {format_seconds(session.elapsed)}"
+            f"{prefix}✅ 已学 {format_seconds(result.seconds, compact=True)} | "
+            f"进度 {progress} | 本次 {format_seconds(session.elapsed, compact=True)}"
         )

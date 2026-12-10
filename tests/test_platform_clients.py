@@ -192,6 +192,7 @@ class ResourceTests(unittest.TestCase):
         handler = AIMoocHandler.__new__(AIMoocHandler)
         handler.client = Mock()
         handler.dry_run = dry_run
+        handler.learning_mode = "normal"
         handler.target_seconds = None
         handler.study_record_list = set()
         handler.stats = {"courses": 0, "checked": 0, "updated": 0, "skipped": 0, "errors": 0}

@@ -263,8 +263,51 @@ class MediaStudySessionTests(unittest.TestCase):
                               "speed": (client.record or {}).get("speed"),
                               "studyDurations": (client.record or {}).get("studyDuration")}]}
         client.cell_study_list_all = Mock(side_effect=rows)
-        with patch("AIMoocMain.learning_clock.time", client.clock):
+        with patch("AIMoocMain.learning_clock.time", client.clock), patch("AIMoocMain.main.time", client.clock):
             return AIMoocHandler(client=client, **kwargs)
+
+    def test_default_normal_mode_waits_for_media_length_and_keeps_progress_indentation(self):
+        client = RecordingClient(FakeClock(), duration=65)
+        with self.assertLogs("AIMoocMain.main", level=logging.INFO) as captured:
+            handler = self.handler(client)
+        self.assertTrue(handler.success)
+        self.assertEqual(handler.learning_mode, "normal")
+        self.assertGreaterEqual(client.clock.now-client.clock.started, 65)
+        self.assertLess(client.clock.now-client.clock.started, 65.5)
+        self.assertEqual(client.record["studyDuration"], 65)
+        self.assertEqual(client.record["speed"], 100)
+        progress = [record.getMessage() for record in captured.records if " | 剩余 " in record.getMessage()]
+        self.assertEqual(len(progress), 3)  # 开始、30 秒、60 秒。
+        self.assertTrue(all(message.startswith("    ⏱️ 已学 ") for message in progress))
+        self.assertTrue(all(" / 00:01:05 | 剩余 " in message and " 秒）" not in message for message in progress))
+
+    def test_fast_mode_completes_media_progress_with_only_actual_elapsed_time(self):
+        for kind in ("video", "mp3"):
+            with self.subTest(kind=kind), patch.dict(self.node, {"fileType": kind}), \
+                    patch("AIMoocMain.main.random.uniform", return_value=1):
+                client = RecordingClient(FakeClock(), duration=120)
+                handler = self.handler(client, learning_mode="fast")
+                self.assertTrue(handler.success)
+                self.assertEqual(client.clock.now-client.clock.started, 1)
+                self.assertEqual(client.record["speed"], 100)
+                self.assertEqual(client.record["studyDuration"], 1)
+                self.assertEqual([p["delta"] for p in client.sent], [1])
+                self.assertEqual(client.sent[0]["total"], 120)
+
+    def test_fast_mode_skips_completed_media_without_supplementing_time(self):
+        client = RecordingClient(FakeClock(), duration=120, seconds=1, actual=120, position=120, completed=True)
+        handler = self.handler(client, learning_mode="fast")
+        self.assertTrue(handler.success)
+        self.assertEqual(handler.stats["skipped"], 1)
+        self.assertEqual(client.clock.sleeps, [])
+        client.study_record.assert_not_called()
+
+    def test_fast_mode_check_neither_waits_nor_writes(self):
+        client = RecordingClient(FakeClock(), duration=120)
+        handler = self.handler(client, learning_mode="fast", dry_run=True)
+        self.assertTrue(handler.success)
+        self.assertEqual(client.clock.sleeps, [])
+        client.study_record.assert_not_called()
 
     def test_handler_supplements_completed_video_and_reports_actual_server_result(self):
         client = RecordingClient(FakeClock(), duration=12.44, seconds=5, actual=12, position=12, completed=True)
@@ -297,10 +340,12 @@ class StudyTimeChoiceTests(unittest.TestCase):
         with patch.object(StartWork, "CHECK_ONLY", True), \
                 patch.object(StartWork, "get_authenticated_client"), \
                 patch.object(StartWork, "get_skip_course_config", return_value=""), \
+                patch.object(StartWork, "get_learning_mode_choice") as mode, \
                 patch("AIMoocMain.study_cli.StudyTimeCLI") as choice, \
                 patch.object(StartWork, "AIMoocHandler") as handler:
             StartWork.handle_ai_mooc(0)
         choice.assert_not_called()
+        mode.assert_not_called()
         self.assertTrue(handler.call_args.kwargs["dry_run"])
         self.assertIsNone(handler.call_args.kwargs.get("target_seconds"))
 
@@ -308,12 +353,22 @@ class StudyTimeChoiceTests(unittest.TestCase):
         with patch.object(StartWork, "CHECK_ONLY", False), \
                 patch.object(StartWork, "get_authenticated_client") as auth, \
                 patch.object(StartWork, "get_skip_course_config", return_value="#跳过课程") as skip, \
+                patch("builtins.input", return_value=""), \
                 patch.object(StartWork, "AIMoocHandler") as handler, \
                 patch("AIMoocMain.study_cli.StudyTimeCLI") as workflow:
             StartWork.handle_ai_mooc(0)
         skip.assert_called_once()
-        handler.assert_called_once_with(jump_content="#跳过课程", dry_run=False, client=auth.return_value)
+        handler.assert_called_once_with(jump_content="#跳过课程", dry_run=False, client=auth.return_value, learning_mode="normal")
         workflow.assert_not_called()
+
+    def test_fast_mode_requires_explicit_choice_and_reaches_the_handler(self):
+        with patch.object(StartWork, "CHECK_ONLY", False), \
+                patch.object(StartWork, "get_authenticated_client") as auth, \
+                patch.object(StartWork, "get_skip_course_config", return_value=""), \
+                patch("builtins.input", return_value="2"), \
+                patch.object(StartWork, "AIMoocHandler") as handler:
+            StartWork.handle_ai_mooc(0)
+        handler.assert_called_once_with(jump_content="", dry_run=False, client=auth.return_value, learning_mode="fast")
 
     def test_timing_flow_requires_the_separate_optional_entry(self):
         with patch.object(StartWork, "CHECK_ONLY", False), \
